@@ -168,10 +168,11 @@ export function startNetwork() {
       fx.message();
     }
   });
-  socket.on('impostor:last_chance', (p: NotifyPlayer) => {
+  socket.on('impostor:eliminated', (p: { playerId: string | null; name: string | null }) => {
     fx.reveal();
-    if (isMe(p.playerId)) st().toast('你被抓到了！最後機會：猜出秘密答案', 'warn');
-    else st().toast(`${p.name} 是臥底！等待最後一猜…`, 'success');
+    if (!p.playerId) st().toast('平票！這一輪沒有人出局', 'info');
+    else if (isMe(p.playerId)) st().toast('你被投出局了', 'warn');
+    else st().toast(`${p.name ?? '有人'} 被投出局了`, 'info');
   });
   socket.on('round:end', (_p: { summary: RoundSummary }) => fx.reveal());
   socket.on('game:end', (p: { standings: Standing[] }) => {
@@ -257,12 +258,6 @@ export const api = {
   },
   impostorAnswer: (text: string) => request('impostor:answer', { text }),
   vote: (targetId: string) => request('impostor:vote', { targetId }),
-  async lastChance(text: string) {
-    const r = await request<GuessResult>('impostor:guess', { text });
-    if (r.correct) fx.correct();
-    else fx.wrong();
-    return r;
-  },
   nextRound: () => request('round:next'),
   restart: () => request('game:restart'),
 };

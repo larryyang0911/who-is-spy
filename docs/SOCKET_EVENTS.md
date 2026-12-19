@@ -10,7 +10,7 @@ All TypeScript types live in [`shared/src/types.ts`](../shared/src/types.ts). Va
   ```
   `message` is user-facing Traditional Chinese. `code` is stable and meant for programs.
 - **State is pushed, not pulled.** After every change, the server sends each player their own `room:update` snapshot (`RoomView`). Clients render only from that snapshot. Every other server → client event is a *notification* for toasts, sounds and animations.
-- **Secrets never leave the server.** The secret answer appears only in the setter's own `RoomView.round.mySecret`, until the round is revealed. The text of a correct guess is replaced with `null` in the shared guess feed. In impostor mode it appears only in crew players' own `RoomView.round.impostor.secret`; impostors and spectators never receive it before the reveal.
+- **Secrets never leave the server.** The secret answer appears only in the setter's own `RoomView.round.mySecret`, until the round is revealed. The text of a correct guess is replaced with `null` in the shared guess feed. In impostor mode (誰是臥底) each player receives only their own word in `RoomView.round.impostor.myWord`, never the other word and never whether they are a spy; spectators receive no word. Both words and all roles are sent only in the `reveal` summary.
 - Every payload is validated with zod. Every text field is sanitized (control/bidi characters stripped, whitespace collapsed, length capped).
 - Rate limits are per connection and, for room entry, per IP. When one is hit you get `RATE_LIMITED`.
 
@@ -30,9 +30,8 @@ All TypeScript types live in [`shared/src/types.ts`](../shared/src/types.ts). Va
 | `question:submit` | `{ kind: 'yesno' \| 'open', text }` | `questionId: string` | Guessers, `asking` phase. Kind must be allowed by `questionMode`. Max 3 unanswered questions per player. |
 | `question:reply` | `{ questionId, yesno?: 'yes' \| 'no' \| 'unsure', text? }` | `null` | Setter, `asking` phase. Yes/no questions require `yesno`. Open questions need `text` or `yesno`. Once only per question. |
 | `guess:submit` | `{ text }` | `GuessResult` `{ correct, points }` | Guessers, `asking` phase. See guessing rules below. |
-| `impostor:answer` | `{ text }` | `null` | Impostor mode, round participants, `answering` phase. Can be resubmitted to change it. Crew answers that reveal the secret get `ANSWER_TOO_CLOSE`. |
-| `impostor:vote` | `{ targetId }` | `null` | Impostor mode, participants, `voting` phase. Not yourself. Can be changed until everyone has voted. |
-| `impostor:guess` | `{ text }` | `GuessResult` | Impostor mode, `last_chance` phase, only the caught impostor. One guess. |
+| `impostor:answer` | `{ text }` | `null` | Impostor mode, living participants, `answering` phase (the description of your word). Can be resubmitted to change it. A description containing your own word gets `ANSWER_TOO_CLOSE`; eliminated players get `NOT_ALIVE`. |
+| `impostor:vote` | `{ targetId }` | `null` | Impostor mode, living participants, `voting` phase. Target must be alive and not yourself. Can be changed until everyone has voted. |
 | `round:next` | `{}` | `null` | Host, `reveal` phase. Skips the results countdown. |
 | `game:restart` | `{}` | `null` | Host, finished room. Returns to the lobby with scores reset. |
 | `time:sync` | *(callback only)* | `number` (server epoch ms) | Clock-offset estimation for timers. |
@@ -69,11 +68,11 @@ All TypeScript types live in [`shared/src/types.ts`](../shared/src/types.ts). Va
 | `score:update` | `{ scores: { playerId, score }[] }` | Live scores. |
 | `round:end` | `{ summary: RoundSummary }` | Round over. The answer is revealed here. |
 | `game:end` | `{ standings: Standing[] }` | Final leaderboard (ties share a rank). |
-| `impostor:answered` | `{ playerId }` | Impostor mode: someone submitted an answer (no text). |
+| `impostor:answered` | `{ playerId }` | Impostor mode: someone described their word (no text). |
 | `impostor:voted` | `{ playerId }` | Impostor mode: someone voted (not for whom). |
-| `impostor:last_chance` | `{ playerId, name }` | Impostor mode: the most-voted player was an impostor and may now guess the secret. |
+| `impostor:eliminated` | `{ playerId \| null, name \| null }` | Impostor mode: the votes were counted. `playerId` is the player voted out, or `null` on a tie. **Says nothing about their role.** |
 
-In impostor mode, `round:start` has an empty `setterId` and `game:start` has an empty `order`. Phases are `preparing` → `answering` → `voting` → (`last_chance`) → `reveal`. See [AI_CONTENT.md](AI_CONTENT.md).
+In impostor mode, `round:start` has an empty `setterId` and `game:start` has an empty `order`. Each `round` is one game (局) of several turns: `preparing` → (`answering` → `voting` → `eliminated`)× → `reveal`. `round:end` reasons are `civilians_win`, `spies_win` or `not_enough_players`. See [AI_CONTENT.md](AI_CONTENT.md).
 
 ## Round state machine
 
@@ -88,7 +87,7 @@ Invalid transitions are rejected with `WRONG_PHASE`, `NOT_PLAYING`, `NOT_IN_LOBB
 
 ## Error codes
 
-`ROOM_NOT_FOUND`, `ROOM_FULL`, `NOT_IN_ROOM`, `BAD_SESSION`, `NOT_HOST`, `NOT_IN_LOBBY`, `NOT_PLAYING`, `NOT_ENOUGH_PLAYERS`, `NOT_ALL_READY`, `WRONG_PHASE`, `NOT_SETTER`, `SETTER_CANNOT`, `MODE_NOT_ALLOWED`, `EMPTY_TEXT`, `INVALID_ANSWER`, `QUESTION_NOT_FOUND`, `ALREADY_REPLIED`, `TOO_MANY_PENDING`, `ROUND_LIMIT`, `ALREADY_CORRECT`, `DUPLICATE_GUESS`, `NO_GUESSES_LEFT`, `INVALID_PAYLOAD`, `INVALID_SETTINGS`, `MAX_BELOW_CURRENT`, `RATE_LIMITED`, `INTERNAL`, and for impostor mode `NOT_PARTICIPANT`, `CANNOT_VOTE_SELF`, `INVALID_VOTE_TARGET`, `ANSWER_TOO_CLOSE`, `NOT_LAST_CHANCE`.
+`ROOM_NOT_FOUND`, `ROOM_FULL`, `NOT_IN_ROOM`, `BAD_SESSION`, `NOT_HOST`, `NOT_IN_LOBBY`, `NOT_PLAYING`, `NOT_ENOUGH_PLAYERS`, `NOT_ALL_READY`, `WRONG_PHASE`, `NOT_SETTER`, `SETTER_CANNOT`, `MODE_NOT_ALLOWED`, `EMPTY_TEXT`, `INVALID_ANSWER`, `QUESTION_NOT_FOUND`, `ALREADY_REPLIED`, `TOO_MANY_PENDING`, `ROUND_LIMIT`, `ALREADY_CORRECT`, `DUPLICATE_GUESS`, `NO_GUESSES_LEFT`, `INVALID_PAYLOAD`, `INVALID_SETTINGS`, `MAX_BELOW_CURRENT`, `RATE_LIMITED`, `INTERNAL`, and for impostor mode `NOT_PARTICIPANT`, `CANNOT_VOTE_SELF`, `INVALID_VOTE_TARGET`, `ANSWER_TOO_CLOSE`, `NOT_ALIVE`.
 
 ## Special cases
 

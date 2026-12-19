@@ -98,22 +98,22 @@ function ImpostorRows({
   };
   return (
     <>
-      <Row label="回合數">
-        <Stepper label="回合數" value={value.impostorRounds} min={B.impostorRounds.min} max={B.impostorRounds.max} onChange={(v) => set('impostorRounds', v)} format={(v) => `${v} 回合`} disabled={disabled} />
+      <Row label="局數" hint="每一局換一組新詞語，玩到分出勝負">
+        <Stepper label="局數" value={value.impostorRounds} min={B.impostorRounds.min} max={B.impostorRounds.max} onChange={(v) => set('impostorRounds', v)} format={(v) => `${v} 局`} disabled={disabled} />
       </Row>
       <Row label="臥底人數" hint="5 人以上才會有 2 位臥底">
         <Stepper label="臥底人數" value={value.impostorCount} min={B.impostorCount.min} max={B.impostorCount.max} onChange={(v) => set('impostorCount', v)} format={(v) => `${v} 位`} disabled={disabled} />
       </Row>
-      <Row label="作答時間" hint="回答公開問題的時間">
-        <Stepper label="作答時間" value={value.answerSeconds} min={B.answerSeconds.min} max={B.answerSeconds.max} step={10} onChange={(v) => set('answerSeconds', v)} format={(v) => `${v} 秒`} disabled={disabled} />
+      <Row label="描述時間" hint="每一輪描述詞語的時間">
+        <Stepper label="描述時間" value={value.answerSeconds} min={B.answerSeconds.min} max={B.answerSeconds.max} step={10} onChange={(v) => set('answerSeconds', v)} format={(v) => `${v} 秒`} disabled={disabled} />
       </Row>
-      <Row label="投票時間" hint="討論並投票找出臥底的時間">
+      <Row label="投票時間" hint="每一輪討論並投票的時間">
         <Stepper label="投票時間" value={value.voteSeconds} min={B.voteSeconds.min} max={B.voteSeconds.max} step={10} onChange={(v) => set('voteSeconds', v)} format={(v) => `${v} 秒`} disabled={disabled} />
       </Row>
       <div className="border-b border-white/[0.05] py-4 last:border-0">
-        <div className="text-[15px] font-medium text-soft">題目類別</div>
+        <div className="text-[15px] font-medium text-soft">詞語類別</div>
         <div className="mt-0.5 text-[13px] leading-snug text-soft-dim">{selected.size ? `已選 ${selected.size} 類` : '全部類別隨機出題'}</div>
-        <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="題目類別">
+        <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="詞語類別">
           {CONTENT_CATEGORIES.map((c) => {
             const on = selected.has(c.id);
             return (
@@ -141,9 +141,9 @@ function ImpostorRows({
 export function settingsSummary(s: RoomSettings) {
   if (s.gameMode === 'impostor') {
     return [
-      `${s.impostorRounds} 回合`,
+      `${s.impostorRounds} 局`,
       `臥底 ${s.impostorCount} 位`,
-      `作答 ${s.answerSeconds} 秒`,
+      `描述 ${s.answerSeconds} 秒`,
       `投票 ${s.voteSeconds} 秒`,
       s.categories.length ? `${s.categories.length} 種類別` : '全部類別',
     ];

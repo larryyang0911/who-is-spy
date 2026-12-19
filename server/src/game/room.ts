@@ -3,7 +3,7 @@ import {
   DEFAULT_SETTINGS,
   IMPOSTOR_MIN_PLAYERS,
   IMPOSTOR_SCORING,
-  LAST_CHANCE_SECONDS,
+  ELIMINATED_SECONDS,
   LIMITS,
   MIN_PLAYERS,
   REVEAL_SECONDS,
@@ -21,6 +21,7 @@ import type {
   ImpostorRoundView,
   ImpostorScoreReason,
   ImpostorSummary,
+  ImpostorTurnRecord,
   GuessResult,
   PublicPlayer,
   QuestionItem,
@@ -37,7 +38,7 @@ import type {
 } from '@shared/types';
 import type { Persistence } from '../db/persistence';
 import { ContentService, type ContentDeck, type RoundContent } from '../content';
-import { answerKeys, leaksAnswer } from '../content/validate';
+import { leaksWord } from '../content/validate';
 import { log } from '../log';
 import { E } from './errors';
 
@@ -89,22 +90,30 @@ export interface PlayerState {
   joinedMidGame: boolean;
   score: number;
   correctGuesses: number;
-  setterRounds: number; // classic: completed setter turns; impostor: rounds played as impostor (counted at reveal)
-  /** Impostor mode: times picked as impostor this game (private; used for fair selection). */
+  setterRounds: number; // classic: completed setter turns; 誰是臥底: games played as a spy (counted at reveal)
+  /** 誰是臥底: times picked as a spy this session (private; used for fair selection). */
   impostorPicks: number;
   timers: NodeJS.Timeout[];
 }
 
 interface ImpostorState {
+  /** The pair for this game, already oriented (civilianWord goes to civilians). */
   content: RoundContent | null;
   participants: string[];
   impostors: Set<string>;
-  accepted: Set<string>; // normalized secret + alternatives
-  answers: Map<string, string>;
+  words: Map<string, string>; // playerId -> the word they hold
+  alive: Set<string>;
+  eliminated: { playerId: string; turn: number }[];
+  turn: number; // 1-based, 0 before the first turn
+  maxTurns: number;
+  turnAlive: string[]; // players alive when the current turn started
+  descriptions: Map<string, string>;
   votes: Map<string, string>; // voter -> target
-  accusedId: string | null;
-  caught: boolean;
-  lastChance: { playerId: string; guess: string | null; correct: boolean } | null;
+  turns: ImpostorTurnRecord[];
+  lastEliminatedId: string | null;
+  /** Credited only when the game ends, so scores never give roles away mid-game. */
+  correctVotes: Map<string, number>; // civilian -> votes cast for a spy
+  civiliansOut: number;
 }
 
 interface RoundState {
@@ -330,15 +339,7 @@ export class Room {
         return;
       }
       if (r?.imp) {
-        const imp = r.imp;
-        if (r.phase === 'last_chance' && imp.lastChance?.playerId === playerId) {
-          // A caught impostor quitting forfeits the last guess; the crew keep their points.
-          this.finishImpostorRound(r, 'voted');
-        } else if (r.phase !== 'reveal' && r.phase !== 'preparing' && imp.impostors.has(playerId)) {
-          this.finishImpostorRound(r, 'impostor_left');
-        } else {
-          this.checkImpostorProgress();
-        }
+        this.impostorPlayerLeft(r, r.imp, playerId);
       } else if (r && r.setterId === playerId && r.phase !== 'reveal') {
         this.endRound('setter_left');
       } else {
@@ -554,53 +555,39 @@ export class Room {
     return { correct, points };
   }
 
-  // ------------------------------------------------------------------ impostor mode
+  // ------------------------------------------------------------------ 誰是臥底
 
-  /** Everyone answers the public question (impostors bluff). Can be changed until voting starts. */
+  /** Living players describe their own word. Can be changed until voting starts. */
   submitImpostorAnswer(playerId: string, rawText: string) {
     const { r, imp } = this.mustImpostorRound();
     if (r.phase !== 'answering') throw E.wrongPhase();
     if (!imp.participants.includes(playerId)) throw E.notParticipant();
+    if (!imp.alive.has(playerId)) throw E.notAlive();
     const text = sanitizeText(rawText, LIMITS.impostorAnswerMax);
     if (!normalizeAnswer(text)) throw E.emptyText();
-    // Crew must not hand the secret to the impostors. (Not checked for impostors: rejecting
-    // their text would tell them they had found the secret.)
-    if (!imp.impostors.has(playerId) && leaksAnswer(text, imp.content!.answer, imp.content!.alternatives)) {
-      throw E.answerTooClose();
-    }
-    const first = !imp.answers.has(playerId);
-    imp.answers.set(playerId, text);
+    // Nobody may simply write their own word (checked the same way for civilians and spies,
+    // so a rejection reveals nothing about which word you hold).
+    if (leaksWord(text, imp.words.get(playerId) ?? '')) throw E.answerTooClose();
+    const first = !imp.descriptions.has(playerId);
+    imp.descriptions.set(playerId, text);
     if (first) this.deps.onNotify(this, 'impostor:answered', { playerId });
     this.checkImpostorProgress();
     this.changed();
   }
 
-  /** Vote for who you think is an impostor. Can be changed until everyone has voted. */
+  /** Living players vote for who to send out. Can be changed until everyone has voted. */
   castVote(playerId: string, targetId: string) {
     const { r, imp } = this.mustImpostorRound();
     if (r.phase !== 'voting') throw E.wrongPhase();
     if (!imp.participants.includes(playerId)) throw E.notParticipant();
+    if (!imp.alive.has(playerId)) throw E.notAlive();
     if (targetId === playerId) throw E.cannotVoteSelf();
-    if (!imp.participants.includes(targetId)) throw E.invalidVoteTarget();
+    if (!imp.alive.has(targetId)) throw E.invalidVoteTarget();
     const first = !imp.votes.has(playerId);
     imp.votes.set(playerId, targetId);
     if (first) this.deps.onNotify(this, 'impostor:voted', { playerId });
     this.checkImpostorProgress();
     this.changed();
-  }
-
-  /** A caught impostor's single guess at the secret answer. */
-  submitLastChance(playerId: string, rawText: string): GuessResult {
-    const { r, imp } = this.mustImpostorRound();
-    if (r.phase !== 'last_chance') throw E.wrongPhase();
-    if (imp.lastChance?.playerId !== playerId) throw E.notLastChance();
-    const guess = sanitizeText(rawText, LIMITS.guessMax);
-    const norm = normalizeAnswer(guess);
-    if (!norm) throw E.emptyText();
-    const correct = imp.accepted.has(norm);
-    imp.lastChance = { playerId, guess, correct };
-    this.finishImpostorRound(r, 'voted');
-    return { correct, points: correct ? IMPOSTOR_SCORING.impostorSteal : 0 };
   }
 
   /** Host may skip the results screen. */
@@ -733,7 +720,7 @@ export class Room {
       else if (phase === 'asking') this.endRound('timeout');
       else if (phase === 'answering') this.startVoting(r);
       else if (phase === 'voting') this.resolveVotes(r);
-      else if (phase === 'last_chance') this.finishImpostorRound(r, 'voted');
+      else if (phase === 'eliminated') this.startImpostorTurn(r);
       else if (phase === 'reveal') this.advance();
     }, ms);
     if (phase !== 'setting') {
@@ -818,7 +805,7 @@ export class Room {
     this.history = [];
     this.standings = null;
     this.status = 'playing';
-    // Content for the whole game is requested now (in batches), before the first round starts.
+    // Word pairs for every game are requested now (in batches), before the first game starts.
     const deck = this.content.createDeck({ rounds: total, categories: this.settings.categories });
     this.game = { id: randomUUID(), mode: 'impostor', rotation: [], total, roundIndex: -1, round: null, deck };
     this.deps.persistence.roomStatus({ id: this.id, status: 'playing' });
@@ -859,12 +846,18 @@ export class Room {
         content: null,
         participants: [],
         impostors: new Set(),
-        accepted: new Set(),
-        answers: new Map(),
+        words: new Map(),
+        alive: new Set(),
+        eliminated: [],
+        turn: 0,
+        maxTurns: 0,
+        turnAlive: [],
+        descriptions: new Map(),
         votes: new Map(),
-        accusedId: null,
-        caught: false,
-        lastChance: null,
+        turns: [],
+        lastEliminatedId: null,
+        correctVotes: new Map(),
+        civiliansOut: 0,
       },
     };
     g.round = round;
@@ -877,38 +870,60 @@ export class Room {
       .next()
       .then((content) => {
         if (this.destroyed || this.currentRound !== round || round.phase !== 'preparing') return;
-        this.startImpostorAnswering(round, content);
+        this.startImpostorPlay(round, content);
       })
       .catch((err) => {
-        log.error('content: could not prepare a round', err);
+        log.error('content: could not prepare a game', err);
         if (!this.destroyed && this.currentRound === round) this.endGame();
       });
   }
 
-  private startImpostorAnswering(r: RoundState, content: RoundContent) {
+  /** Deal the words: civilians get one word, the spies a very similar one. Nobody is told which. */
+  private startImpostorPlay(r: RoundState, pair: RoundContent) {
     const imp = r.imp!;
     imp.participants = [...this.players.keys()];
     if (imp.participants.length < IMPOSTOR_MIN_PLAYERS) {
       this.endGame();
       return;
     }
+    // Either word of a pair can be the spy word, so the fallback bank stays unpredictable.
+    const content =
+      this.content.random() < 0.5 ? pair : { ...pair, civilianWord: pair.spyWord, spyWord: pair.civilianWord };
     imp.content = content;
-    imp.accepted = new Set(answerKeys(content));
-    r.answer = content.answer;
-    r.alternatives = [...content.alternatives];
+    r.answer = content.civilianWord;
+    r.alternatives = [content.spyWord];
     for (const id of this.pickImpostors(imp.participants)) imp.impostors.add(id);
-    this.setPhase(r, 'answering', this.settings.answerSeconds * 1000);
+    for (const id of imp.participants) imp.words.set(id, imp.impostors.has(id) ? content.spyWord : content.civilianWord);
+    imp.alive = new Set(imp.participants);
+    // Every turn normally sends one player out; ties can stall, so the spies win if time runs out.
+    imp.maxTurns = imp.participants.length;
     this.deps.onNotify(this, 'round:start', {
       index: r.index,
       total: this.totalRounds,
       setterId: '',
       setterName: '',
-      phaseEndsAt: r.phaseEndsAt,
+      phaseEndsAt: this.now() + this.settings.answerSeconds * 1000,
     });
+    this.startImpostorTurn(r);
+  }
+
+  private startImpostorTurn(r: RoundState) {
+    const imp = r.imp!;
+    if (r.phase === 'reveal') return;
+    if (imp.turn >= imp.maxTurns) {
+      this.finishImpostorRound(r, 'spies_win');
+      return;
+    }
+    imp.turn++;
+    imp.turnAlive = imp.participants.filter((id) => imp.alive.has(id));
+    imp.descriptions = new Map();
+    imp.votes = new Map();
+    imp.lastEliminatedId = null;
+    this.setPhase(r, 'answering', this.settings.answerSeconds * 1000);
     this.changed();
   }
 
-  /** Impostors are always a minority; players picked less often so far are picked first. */
+  /** Spies are always a minority; players picked less often so far are picked first. */
   private pickImpostors(participants: string[]): string[] {
     const n = participants.length;
     const k = Math.max(1, Math.min(this.settings.impostorCount, Math.floor((n - 1) / 2)));
@@ -926,11 +941,18 @@ export class Room {
     this.changed();
   }
 
+  /** Most votes is out (a tie sends nobody out). Their role stays secret until the game ends. */
   private resolveVotes(r: RoundState) {
     if (r.phase !== 'voting') return;
     const imp = r.imp!;
     const tally = new Map<string, number>();
-    for (const target of imp.votes.values()) tally.set(target, (tally.get(target) ?? 0) + 1);
+    for (const [voter, target] of imp.votes) {
+      if (!imp.alive.has(voter) || !imp.alive.has(target)) continue;
+      tally.set(target, (tally.get(target) ?? 0) + 1);
+      if (!imp.impostors.has(voter) && imp.impostors.has(target)) {
+        imp.correctVotes.set(voter, (imp.correctVotes.get(voter) ?? 0) + 1);
+      }
+    }
     let top = 0;
     let leaders: string[] = [];
     for (const [id, n] of tally) {
@@ -939,27 +961,65 @@ export class Room {
         leaders = [id];
       } else if (n === top) leaders.push(id);
     }
-    imp.accusedId = leaders.length === 1 ? leaders[0] : null; // a tie accuses nobody
-    imp.caught = !!imp.accusedId && imp.impostors.has(imp.accusedId);
-    if (imp.caught && this.players.has(imp.accusedId!)) {
-      imp.lastChance = { playerId: imp.accusedId!, guess: null, correct: false };
-      this.setPhase(r, 'last_chance', LAST_CHANCE_SECONDS * 1000);
-      const p = this.players.get(imp.accusedId!)!;
-      this.deps.onNotify(this, 'impostor:last_chance', { playerId: p.id, name: p.name });
-      this.changed();
-      return;
+    const out = leaders.length === 1 ? leaders[0] : null;
+    imp.turns.push({
+      turn: imp.turn,
+      descriptions: imp.turnAlive.map((id) => ({ playerId: id, text: imp.descriptions.get(id) ?? null })),
+      votes: [...imp.votes].map(([voterId, targetId]) => ({ voterId, targetId })),
+      eliminatedId: out,
+    });
+    imp.lastEliminatedId = out;
+    if (out) {
+      imp.alive.delete(out);
+      imp.eliminated.push({ playerId: out, turn: imp.turn });
+      if (!imp.impostors.has(out)) imp.civiliansOut++;
     }
-    this.finishImpostorRound(r, 'voted');
+    const p = out ? this.players.get(out) : undefined;
+    this.deps.onNotify(this, 'impostor:eliminated', { playerId: out, name: p?.name ?? null });
+    if (this.finishIfDecided(r)) return;
+    this.setPhase(r, 'eliminated', ELIMINATED_SECONDS * 1000);
+    this.changed();
   }
 
-  /** Advance automatically once every online participant has answered / voted. */
+  /** Civilians win when every spy is out; spies win once they are no longer outnumbered. */
+  private impostorWinner(imp: ImpostorState): 'civilians' | 'spies' | null {
+    let spies = 0;
+    for (const id of imp.alive) if (imp.impostors.has(id)) spies++;
+    const civilians = imp.alive.size - spies;
+    if (spies === 0) return 'civilians';
+    if (spies >= civilians) return 'spies';
+    return null;
+  }
+
+  private finishIfDecided(r: RoundState): boolean {
+    const winner = this.impostorWinner(r.imp!);
+    if (!winner) return false;
+    this.finishImpostorRound(r, winner === 'civilians' ? 'civilians_win' : 'spies_win');
+    return true;
+  }
+
+  /** A player left mid-game: they are out (without a vote), which can decide the game. */
+  private impostorPlayerLeft(r: RoundState, imp: ImpostorState, playerId: string) {
+    if (r.phase === 'reveal' || r.phase === 'preparing' || !imp.alive.has(playerId)) {
+      this.checkImpostorProgress();
+      return;
+    }
+    imp.alive.delete(playerId);
+    imp.eliminated.push({ playerId, turn: imp.turn });
+    imp.votes.delete(playerId);
+    for (const [voter, target] of imp.votes) if (target === playerId) imp.votes.delete(voter);
+    if (this.finishIfDecided(r)) return;
+    this.checkImpostorProgress();
+  }
+
+  /** Advance automatically once every living online player has described / voted. */
   private checkImpostorProgress() {
     const r = this.currentRound;
     const imp = r?.imp;
     if (!r || !imp || (r.phase !== 'answering' && r.phase !== 'voting')) return;
-    const active = imp.participants.filter((id) => this.players.get(id)?.online);
+    const active = imp.participants.filter((id) => imp.alive.has(id) && this.players.get(id)?.online);
     if (!active.length) return;
-    const done = r.phase === 'answering' ? imp.answers : imp.votes;
+    const done = r.phase === 'answering' ? imp.descriptions : imp.votes;
     if (active.every((id) => done.has(id))) {
       if (r.phase === 'answering') this.startVoting(r);
       else this.resolveVotes(r);
@@ -970,58 +1030,64 @@ export class Room {
     const imp = r.imp!;
     if (r.phase === 'reveal') return;
     const nameOf = (id: string) => this.players.get(id)?.name ?? '（已離開）';
+    const winner = reason === 'civilians_win' ? 'civilians' : reason === 'spies_win' ? 'spies' : null;
     const points: ImpostorSummary['points'] = [];
-    if (reason === 'voted' && imp.content) {
+    const content = imp.content;
+    if (winner && content) {
       const award = (playerId: string, pts: number, why: ImpostorScoreReason) => {
+        if (pts <= 0) return;
         points.push({ playerId, points: pts, reason: why });
         const p = this.players.get(playerId);
         if (!p) return;
         p.score += pts;
-        if (why !== 'impostor_escape') p.correctGuesses += 1;
         this.deps.persistence.scoreAwarded({ gameId: this.game!.id, roundId: r.id, playerId, points: pts, reason: why, at: this.now() });
       };
-      for (const [voter, target] of imp.votes) {
-        if (!imp.impostors.has(voter) && imp.impostors.has(target)) award(voter, IMPOSTOR_SCORING.correctVote, 'correct_vote');
+      const civilians = imp.participants.filter((id) => !imp.impostors.has(id));
+      for (const [voter, n] of imp.correctVotes) {
+        award(voter, n * IMPOSTOR_SCORING.correctVote, 'correct_vote');
+        const p = this.players.get(voter);
+        if (p) p.correctGuesses += n;
       }
-      for (const id of imp.impostors) {
-        if (id !== imp.accusedId) award(id, IMPOSTOR_SCORING.impostorEscape, 'impostor_escape');
-        else if (imp.lastChance?.correct) award(id, IMPOSTOR_SCORING.impostorSteal, 'impostor_steal');
-      }
+      for (const id of imp.impostors) award(id, imp.civiliansOut * IMPOSTOR_SCORING.civilianOut, 'civilian_out');
+      if (winner === 'civilians') for (const id of civilians) award(id, IMPOSTOR_SCORING.civiliansWin, 'civilians_win');
+      else for (const id of imp.impostors) award(id, IMPOSTOR_SCORING.spiesWin, 'spies_win');
     }
-    if (imp.content) {
+    if (content) {
       for (const id of imp.impostors) {
         const p = this.players.get(id);
         if (p) p.setterRounds += 1;
       }
     }
-    const content = imp.content;
     const summary: RoundSummary = {
       index: r.index,
       setterId: '',
       setterName: 'AI 出題',
-      answer: content?.answer ?? null,
-      alternatives: content ? [...content.alternatives] : [],
+      answer: content?.civilianWord ?? null,
+      alternatives: content ? [content.spyWord] : [],
       endReason: reason,
-      correct: points
-        .filter((x) => x.reason === 'correct_vote')
-        .map((x) => ({ playerId: x.playerId, name: nameOf(x.playerId), points: x.points, at: this.now() })),
+      correct: [],
       setterPoints: 0,
-      questionCount: imp.answers.size,
-      guessCount: imp.votes.size,
+      questionCount: imp.turns.length,
+      guessCount: imp.turns.reduce((n, t) => n + t.votes.length, 0),
     };
     if (content) {
+      const outTurn = new Map(imp.eliminated.map((e) => [e.playerId, e.turn]));
       summary.impostor = {
-        question: content.question,
         category: content.category,
         categoryLabel: categoryLabel(content.category),
-        hint: content.hint,
+        civilianWord: content.civilianWord,
+        spyWord: content.spyWord,
         source: content.source,
+        winner,
         impostors: [...imp.impostors].map((id) => ({ playerId: id, name: nameOf(id) })),
-        answers: imp.participants.map((id) => ({ playerId: id, name: nameOf(id), text: imp.answers.get(id) ?? null })),
-        votes: [...imp.votes].map(([voterId, targetId]) => ({ voterId, targetId })),
-        accusedId: imp.accusedId,
-        caught: imp.caught,
-        lastChance: imp.lastChance ? { ...imp.lastChance } : null,
+        players: imp.participants.map((id) => ({
+          playerId: id,
+          name: nameOf(id),
+          word: imp.words.get(id) ?? '',
+          spy: imp.impostors.has(id),
+          eliminatedTurn: outTurn.get(id) ?? null,
+        })),
+        turns: imp.turns.map((t) => ({ ...t, descriptions: t.descriptions.map((d) => ({ ...d })), votes: t.votes.map((v) => ({ ...v })) })),
         points,
       };
     }
@@ -1033,15 +1099,7 @@ export class Room {
       alternatives: summary.alternatives,
       endReason: reason,
       endedAt: this.now(),
-      impostor: content
-        ? {
-            category: content.category,
-            question: content.question,
-            hint: content.hint,
-            source: content.source,
-            impostorIds: [...imp.impostors],
-          }
-        : undefined,
+      impostor: content ? { category: content.category, source: content.source, impostorIds: [...imp.impostors] } : undefined,
     });
     if (opts.advance === false) {
       r.phase = 'reveal';
@@ -1057,26 +1115,29 @@ export class Room {
   private impostorViewFor(r: RoundState, imp: ImpostorState, playerId: string): ImpostorRoundView {
     const ready = !!imp.content && r.phase !== 'preparing';
     const participant = imp.participants.includes(playerId);
-    const role = !ready ? null : !participant ? 'spectator' : imp.impostors.has(playerId) ? 'impostor' : 'crew';
-    const answersOpen = r.phase === 'voting' || r.phase === 'last_chance' || r.phase === 'reveal';
+    const open = r.phase === 'voting' || r.phase === 'eliminated' || r.phase === 'reveal';
     return {
-      myRole: role,
-      question: ready ? imp.content!.question : null,
+      myRole: !ready ? null : participant ? 'player' : 'spectator',
+      // Only ever your own word, and never whether it is the spy word.
+      myWord: ready && participant ? imp.words.get(playerId) ?? null : null,
+      alive: imp.alive.has(playerId),
       categoryLabel: ready ? categoryLabel(imp.content!.category) : null,
-      hint: role === 'impostor' || role === 'crew' ? imp.content!.hint : null,
-      // The secret goes to crew only: never to impostors or spectators.
-      secret: role === 'crew' ? imp.content!.answer : null,
       source: ready ? imp.content!.source : null,
       impostorCount: imp.impostors.size,
+      turn: imp.turn,
+      maxTurns: imp.maxTurns,
       participants: [...imp.participants],
-      answers: imp.participants.map((id) => ({
+      aliveIds: imp.participants.filter((id) => imp.alive.has(id)),
+      eliminated: imp.eliminated.map((e) => ({ ...e })),
+      pastTurns: imp.turns.map((t) => ({ ...t, descriptions: t.descriptions.map((d) => ({ ...d })), votes: t.votes.map((v) => ({ ...v })) })),
+      descriptions: imp.turnAlive.map((id) => ({
         playerId: id,
-        submitted: imp.answers.has(id),
-        text: answersOpen || id === playerId ? imp.answers.get(id) ?? null : null,
+        submitted: imp.descriptions.has(id),
+        text: open || id === playerId ? imp.descriptions.get(id) ?? null : null,
       })),
-      voted: imp.participants.filter((id) => imp.votes.has(id)),
+      voted: imp.turnAlive.filter((id) => imp.votes.has(id)),
       myVote: imp.votes.get(playerId) ?? null,
-      lastChancePlayerId: r.phase === 'last_chance' ? imp.lastChance?.playerId ?? null : null,
+      lastEliminatedId: r.phase === 'eliminated' ? imp.lastEliminatedId : null,
     };
   }
 

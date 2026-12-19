@@ -60,7 +60,6 @@ export const schemas = {
   'guess:submit': z.object({ text: str(LIMITS.guessMax) }),
   'impostor:answer': z.object({ text: str(LIMITS.impostorAnswerMax) }),
   'impostor:vote': z.object({ targetId: z.string().uuid() }),
-  'impostor:guess': z.object({ text: str(LIMITS.guessMax) }),
   'round:next': z.object({}).passthrough(),
   'game:restart': z.object({}).passthrough(),
 } as const;

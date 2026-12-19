@@ -1,36 +1,28 @@
 import type { ContentCategory, ContentSource } from '@shared/types';
 
-/** A fully validated piece of round content. */
+/** A fully validated word pair for one game of 誰是臥底. */
 export interface RoundContent {
   id: string;
-  /** The secret answer (Traditional Chinese, Taiwan). Never sent to impostors. */
-  answer: string;
-  /** Other spellings / names accepted when an impostor guesses the secret. */
-  alternatives: string[];
   category: ContentCategory;
-  /** Public question everyone answers; must not reveal the answer. */
-  question: string;
-  /** Category hint shown to impostors; must not reveal the answer. */
-  hint: string;
+  /** Word given to the civilians (most players). */
+  civilianWord: string;
+  /** Very similar word given to the spies. Players are never told which word they hold. */
+  spyWord: string;
   source: ContentSource;
 }
 
 /** Unvalidated content as produced by a generator (AI or fallback bank). */
 export interface ContentCandidate {
   category: string;
-  answer: string;
-  alternatives?: string[];
-  question: string;
-  hint: string;
+  civilianWord: string;
+  spyWord: string;
 }
 
 export interface GenerationRequest {
-  /** One category per item to generate, in order. */
+  /** One category per pair to generate, in order. */
   slots: ContentCategory[];
-  /** Answers that must not be produced (recently used). */
-  avoidAnswers: string[];
-  /** Recently used public questions, so the generator varies its question structure. */
-  avoidQuestions: string[];
+  /** Words that must not be produced (recently used). */
+  avoidWords: string[];
 }
 
 /** Pluggable generator so other AI providers or content sources can be added later. */

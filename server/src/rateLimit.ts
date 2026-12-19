@@ -42,7 +42,6 @@ export const SOCKET_LIMITS: Record<string, Limit> = {
   'room:settings': { capacity: 20, windowMs: 10_000 },
   'impostor:answer': { capacity: 8, windowMs: 10_000 },
   'impostor:vote': { capacity: 10, windowMs: 10_000 },
-  'impostor:guess': { capacity: 3, windowMs: 10_000 },
   default: { capacity: 20, windowMs: 10_000 },
 };
 

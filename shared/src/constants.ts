@@ -2,7 +2,7 @@ import type { ContentCategory, RoomSettings } from './types';
 
 export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 8;
-/** Impostor mode needs at least 3 players for voting to mean something. */
+/** 誰是臥底 needs at least 3 players for voting to mean something. */
 export const IMPOSTOR_MIN_PLAYERS = 3;
 
 export const SCORING = {
@@ -11,17 +11,23 @@ export const SCORING = {
   setterComplete: 3,
 } as const;
 
+/**
+ * 誰是臥底 scoring. All points are credited when a game ends (never mid-game), so scores can't
+ * give away who the spies are or whether an eliminated player was a civilian.
+ */
 export const IMPOSTOR_SCORING = {
-  /** Each non-impostor who voted for an impostor. */
-  correctVote: 3,
-  /** Each impostor who was not the most-voted player. */
-  impostorEscape: 10,
-  /** A caught impostor who then guesses the secret answer. */
-  impostorSteal: 8,
+  /** Each vote a civilian casts for a spy. */
+  correctVote: 1,
+  /** Every spy, for each civilian voted out. */
+  civilianOut: 2,
+  /** Every civilian, when all spies are out. */
+  civiliansWin: 3,
+  /** Every spy, when the spies win. */
+  spiesWin: 5,
 } as const;
 
-/** Seconds a caught impostor has to guess the secret answer. */
-export const LAST_CHANCE_SECONDS = 30;
+/** Seconds the "who was voted out" screen is shown between turns. */
+export const ELIMINATED_SECONDS = 6;
 
 export const LIMITS = {
   nameMax: 16,
@@ -42,7 +48,7 @@ export const SETTING_BOUNDS = {
   setterSeconds: { min: 20, max: 180 },
   maxGuesses: { min: 0, max: 20 },
   impostorCount: { min: 1, max: 2 },
-  impostorRounds: { min: 3, max: 12 },
+  impostorRounds: { min: 1, max: 5 },
   answerSeconds: { min: 20, max: 180 },
   voteSeconds: { min: 20, max: 180 },
 } as const;
@@ -57,7 +63,7 @@ export const DEFAULT_SETTINGS: RoomSettings = {
   maxGuesses: 0,
   gameMode: 'classic',
   impostorCount: 1,
-  impostorRounds: 5,
+  impostorRounds: 2,
   answerSeconds: 60,
   voteSeconds: 60,
   categories: [],
@@ -93,7 +99,7 @@ export function isCategory(v: unknown): v is ContentCategory {
 }
 
 /** Seconds the round-results screen is shown before the next round starts automatically. */
-export const REVEAL_SECONDS = 12;
+export const REVEAL_SECONDS = 25;
 
 /** Room code alphabet: no I / O to avoid confusion with 1 / 0. */
 export const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';

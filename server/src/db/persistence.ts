@@ -38,11 +38,9 @@ export interface Persistence {
     alternatives: string[];
     endReason: RoundEndReason;
     endedAt: number;
-    /** Impostor mode: the generated content and who the impostors were. */
+    /** 誰是臥底: the word pair (answer = civilian word, alternatives = [spy word]) and who the spies were. */
     impostor?: {
       category: ContentCategory;
-      question: string;
-      hint: string;
       source: ContentSource;
       impostorIds: string[];
     };
@@ -52,7 +50,7 @@ export interface Persistence {
     roundId: string;
     playerId: string;
     points: number;
-    reason: 'first_correct' | 'correct' | 'setter_complete' | 'correct_vote' | 'impostor_escape' | 'impostor_steal';
+    reason: 'first_correct' | 'correct' | 'setter_complete' | 'correct_vote' | 'civilian_out' | 'civilians_win' | 'spies_win';
     at: number;
   }): void;
   gameEnded(g: { id: string; endedAt: number; standings: Standing[] }): void;

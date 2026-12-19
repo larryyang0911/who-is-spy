@@ -4,7 +4,7 @@
 |---|---|---|
 | Unit + multiplayer integration | `npm test` | Game engine, text normalization, real Socket.IO server with many clients |
 | Database | `TEST_DATABASE_URL=… npm test` | Migrations, persistence, RLS / access control |
-| Browser end-to-end | `npm run test:e2e` | iPhone + iPad + desktop playing two impostor rounds through the real UI |
+| Browser end-to-end | `npm run test:e2e` | iPhone + iPad + Android + desktop playing two full games of 誰是臥底 through the real UI |
 | Types | `npm run typecheck` | Server and client |
 
 ## 1. Server tests (`server/test/`)
@@ -15,8 +15,8 @@ npm test
 
 - **`text.test.ts`**: answer normalization (Chinese and English, 臺/台 variants, full-width characters, punctuation, casing, spaces), input sanitization.
 - **`room.test.ts`** (engine, fake timers): lobby rules, host-only actions, settings clamping, setter rotation (everyone sets exactly `roundsPerPlayer` times, same order each cycle), secret visibility, yes/no and open questions, question-mode enforcement, scoring (+10 / +5 / +3), duplicate and repeated guesses, max-guess limit, first-correct rule, timeouts, setter disconnect and grace period, setter leaving, host transfer, game ending with < 2 players, late joiners, offline guessers, empty and abandoned rooms, restart.
-- **`content.test.ts`**: AI content validation (every rejection reason: leaks of the answer into the question or hint, Simplified Chinese, yes/no questions, lengths, unsafe terms, recent repeats, repetitive questions), every fallback entry passes validation, category planning, decks (AI batching per game, rejection of bad AI items, fallback on failure and on slow responses, circuit breaker, server-wide no-repeat memory), and the Claude request (mocked client: structured output, model, avoid list; refusal falls back).
-- **`impostor.test.ts`** (engine, fake timers): preparing → answering → voting → last chance → reveal, the secret only in crew snapshots (an impostor's whole snapshot and all notifications are checked), impostor cap and fair rotation, hidden answers until voting, crew answers that leak the secret rejected (impostor answers not), scoring for caught / escaped / tie / correct last guess, vote validation, timeouts, a different secret every round, impostor leaving, fewer than 3 players, late joiners as spectators, no published roles.
+- **`content.test.ts`**: word-pair validation (every rejection reason: same word, one word containing the other, non-Chinese text, Simplified Chinese, lengths, unsafe terms, recent repeats), `leaksWord` for descriptions, every fallback pair passes validation and no word appears twice in the bank, category planning, decks (AI batching per room, rejection of bad AI pairs, fallback on failure and on slow responses, circuit breaker, server-wide no-repeat memory passed to the AI as an avoid list), and the Claude request (mocked client: structured output, model, server-side fallback, avoid list; refusal falls back).
+- **`impostor.test.ts`** (engine, fake timers): dealing (civilians share one word, the spy holds the other, either word can be the spy word), **secrecy** (nobody's snapshot or any notification contains the other word or a role), spy cap and fair rotation, descriptions containing your own word rejected with the same message for everyone, descriptions hidden until voting, **elimination over several turns** (the voted-out player can't describe or vote, their role stays hidden, scores stay 0 mid-game), ties, civilians win / spies win / turn limit, end-of-game scoring (+2 per civilian out, +5 / +3 for the winners, +1 per correct vote), vote validation, a new pair every game, players leaving (civilian, spy, below 3 players), late joiners as spectators.
 - **`multiplayer.test.ts`** (real server, real `socket.io-client` connections):
   - two players play a complete game (questions, replies, guesses, rotation, final leaderboard, every event type emitted)
   - eight players join; a ninth gets `ROOM_FULL`
@@ -27,7 +27,7 @@ npm test
   - reconnect with session token (score and correct state kept); a wrong token is rejected
   - setter disconnect, host leave, late join, second tab replaces the first, empty room deletion
   - rate limiting
-  - impostor mode over sockets with a fake AI generator: one batch per game, the impostor's entire socket traffic is free of the secret until the reveal, voting, last chance, scoring; settings validation
+  - 誰是臥底 over sockets with a fake AI generator: one batch per room, a full game over two turns (a civilian out, then the spy), no player's socket traffic contains the other word before the reveal, `ANSWER_TOO_CLOSE` / `CANNOT_VOTE_SELF` / `NOT_ALIVE`, scores credited only at the end; settings validation
 
 ## 2. Database test
 
@@ -41,7 +41,7 @@ psql -d guess_test -c "create role anon nologin; create role authenticated nolog
 TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/guess_test npm test
 ```
 
-This checks that migrations apply and are idempotent, a full game is recorded, the secret answer is **absent from the DB mid-round** and present after reveal, scores and unique constraints work, and `anon` / `authenticated` get *permission denied* on tables even with Supabase-style default grants.
+This checks that migrations apply and are idempotent, a full game is recorded, the word pair is **absent from the DB mid-game** and present after reveal (civilian word in `secret_answer`, spy word in `accepted_alternatives`), scores and unique constraints work, and `anon` / `authenticated` get *permission denied* on tables even with Supabase-style default grants.
 
 ## 3. Browser end-to-end (`e2e/impostor.mjs`)
 
@@ -51,33 +51,32 @@ npm run build && npm start                               # terminal 1
 npm run test:e2e                                         # terminal 2 (E2E_URL defaults to http://localhost:3001)
 ```
 
-Three browser contexts play together: **iPhone 13** (390×844, touch), **iPad Pro 11 landscape** (1194×834), and **desktop** (1440×900).
-- iPhone creates a room; iPad joins by typing the code (lower-case, to test normalization); desktop joins through the invite link
-- ready-up, host opens Game Settings and goes back, starts the game
-- 3 rounds: each player is setter once; secret entry with an alternative answer; the secret is absent from guessers' page HTML; yes/no and open questions answered by the setter; wrong guess, correct guess via an alternative or normalized text; repeated wrong guess rejected; answer revealed identically on all devices
-- desktop page **reloaded mid-round** and returns to the game automatically
-- iPad rotated to portrait, layout checked
-- final leaderboard sorted and totals correct (54 points over 3 rounds)
-- game shows up in Profile → history
-- a second room fills to **8 players through the UI**; the 9th is told the room is full
-- every screen is checked for **horizontal overflow**, and any console or page error fails the run
+Four browser contexts play together: **iPhone 14**, **iPad (gen 7)**, **Pixel 7** and **desktop** (1366×860).
+- the home page is the 誰是臥底 game, with no game-mode switch
+- iPhone creates a room; the others join through the invite link and get ready
+- each game: exactly 3 + 1 words dealt; the spy's screen never shows the civilian word or says they are the spy
+- a description containing your own word is refused
+- turn 1: all four descriptions listed, a civilian is voted out, the elimination card shows no role, words stay secret
+- turn 2: the eliminated player has no description box, can't vote, and only the 3 living players are listed
+- game 1: civilians vote the spy out (civilians win); game 2: a second civilian goes out (spy wins)
+- both words and every role revealed on all devices; final leaderboard shown to everyone
+- screens checked for **horizontal overflow**; any console or page error fails the run
 
 Screenshots of every screen are saved to `e2e/screenshots/`.
 
 ## Latest results (this build)
 
 ```
-server:  105 passed (unit + engine 85, multiplayer 18, database 2)
-e2e:     39/39 checks passed, 0 browser errors
-e2e impostor mode: 21/21 checks passed, 0 browser errors
+server:  101 passed (unit + engine 81, multiplayer 18, database 2 against local PostgreSQL 16)
+e2e:     40/40 checks passed, 0 browser errors
 ```
 
 ## Not covered by automation
 
 - **Real Safari / WebKit.** The e2e run uses Chromium with iPhone and iPad device emulation (viewport, touch, mobile mode). It can't reproduce real iOS Safari behaviour such as the on-screen keyboard. The app handles the keyboard with `visualViewport` resizing, 16 px inputs (no auto-zoom) and safe-area insets, but please run the manual checklist below on real devices.
 - Manual checklist on real devices:
-  - [ ] iPhone Safari: tap the question input. The input and tab bar stay visible above the keyboard, and the page doesn't zoom.
+  - [ ] iPhone Safari: tap the description input. The input stays visible above the keyboard, and the page doesn't zoom.
   - [ ] iPhone with a notch / Dynamic Island: header and tab bar clear the safe areas.
-  - [ ] iPad Safari: rotate during a round; the layout switches between 2 and 3 columns.
-  - [ ] Lock the phone for 30 s mid-round, unlock: it reconnects to the same game.
+  - [ ] iPad Safari: rotate during a game; the layout adapts.
+  - [ ] Lock the phone for 30 s mid-game, unlock: it reconnects to the same game with the same word.
   - [ ] "Add to Home Screen" on iOS: launches full-screen with the app icon.

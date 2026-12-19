@@ -5,31 +5,19 @@ import type { ContentCategory } from '@shared/types';
 import type { RoundContent } from './types';
 
 export const CONTENT_LIMITS = {
-  answerMax: 12,
-  alternativeMax: 16,
-  alternativesMax: 4,
-  questionMin: 6,
-  questionMax: 40,
-  hintMin: 2,
-  hintMax: 12,
+  wordMin: 1,
+  wordMax: 8,
 } as const;
-
-/** Questions this similar (character-bigram Jaccard) to a recent one are rejected as repetitive. */
-export const QUESTION_SIMILARITY_LIMIT = 0.6;
 
 const candidateShape = z.object({
   category: z.string(),
-  answer: z.string(),
-  alternatives: z.array(z.string()).optional(),
-  question: z.string(),
-  hint: z.string(),
+  civilianWord: z.string(),
+  spyWord: z.string(),
 });
 
 export interface ValidationContext {
-  /** Normalized answers that must not be reused. */
-  recentAnswers?: ReadonlySet<string>;
-  /** Recently used public questions (raw text). */
-  recentQuestions?: readonly string[];
+  /** Normalized words that must not be reused. */
+  recentWords?: ReadonlySet<string>;
   /** When set, the candidate must belong to this category. */
   expectedCategory?: ContentCategory;
 }
@@ -41,20 +29,15 @@ export type ValidationResult =
 export type ValidationFailure =
   | 'shape'
   | 'category'
-  | 'answer_length'
-  | 'question_length'
-  | 'hint_length'
+  | 'word_length'
   | 'not_traditional_chinese'
   | 'simplified_chinese'
-  | 'not_a_question'
-  | 'closed_question'
-  | 'question_leaks_answer'
-  | 'hint_leaks_answer'
+  | 'same_word'
+  | 'word_contains_other'
   | 'inappropriate'
-  | 'recently_used'
-  | 'repetitive_question';
+  | 'recently_used';
 
-const HAN = /\p{Script=Han}/u;
+const HAN_ONLY = /^\p{Script=Han}+$/u;
 const HAN_G = /\p{Script=Han}/gu;
 
 /**
@@ -73,9 +56,6 @@ const BLOCKLIST = [
   '恐怖攻擊', '炸彈', '槍擊', '屠殺', '納粹', '種族歧視', '賭博', '血腥', '虐待', '幹你', '去死',
 ];
 
-/** Yes/no phrasing makes a poor public question: everyone answers it the same way. */
-const CLOSED_QUESTION = /(嗎|是不是|會不會|有沒有|能不能|要不要|對不對|好不好)[？?]?$/u;
-
 export function hasSimplified(text: string): boolean {
   for (const ch of text) if (SIMPLIFIED.has(ch)) return true;
   return false;
@@ -88,39 +68,21 @@ function hanBigrams(text: string): string[] {
   return out;
 }
 
-/** Does `text` reveal the answer (whole answer, an accepted alternative, or two consecutive characters of it)? */
-export function leaksAnswer(text: string, answer: string, alternatives: string[]): boolean {
+/**
+ * Does `text` reveal `word` (the whole word, or two consecutive characters of it)?
+ * Used to stop players from simply writing their own word as a description.
+ */
+export function leaksWord(text: string, word: string): boolean {
   const t = normalizeAnswer(text);
-  for (const a of [answer, ...alternatives]) {
-    const n = normalizeAnswer(a);
-    if (n && t.includes(n)) return true;
-  }
-  return hanBigrams(answer).some((bg) => t.includes(bg));
-}
-
-function bigramSet(text: string): Set<string> {
-  const chars = Array.from(normalizeAnswer(text));
-  const out = new Set<string>();
-  for (let i = 0; i + 1 < chars.length; i++) out.add(chars[i] + chars[i + 1]);
-  return out;
-}
-
-/** Character-bigram Jaccard similarity, used to detect repetitive question structures. */
-export function questionSimilarity(a: string, b: string): number {
-  const A = bigramSet(a);
-  const B = bigramSet(b);
-  if (!A.size || !B.size) return 0;
-  let inter = 0;
-  for (const x of A) if (B.has(x)) inter++;
-  return inter / (A.size + B.size - inter);
+  const n = normalizeAnswer(word);
+  if (n && t.includes(n)) return true;
+  return hanBigrams(word).some((bg) => t.includes(bg));
 }
 
 const len = (s: string) => Array.from(s).length;
+const cleanWord = (s: string) => sanitizeText(s, 32).replace(/[\s「」『』"'“”]/g, '');
 
-/**
- * Server-side validation for every generated item before it can start a round.
- * Normalizes punctuation, then checks shape, language, answerability, leaks, safety and repetition.
- */
+/** Server-side validation for every word pair before it can start a game. */
 export function validateContent(raw: unknown, ctx: ValidationContext = {}): ValidationResult {
   const parsed = candidateShape.safeParse(raw);
   if (!parsed.success) return { ok: false, reason: 'shape' };
@@ -129,51 +91,27 @@ export function validateContent(raw: unknown, ctx: ValidationContext = {}): Vali
   if (!isCategory(c.category)) return { ok: false, reason: 'category' };
   if (ctx.expectedCategory && c.category !== ctx.expectedCategory) return { ok: false, reason: 'category' };
 
-  const answer = sanitizeText(c.answer, 64);
-  let question = sanitizeText(c.question, 120).replace(/\?$/, '？');
-  const hint = sanitizeText(c.hint, 64).replace(/^(類別|提示)[:：]\s*/, '');
-  const normAnswer = normalizeAnswer(answer);
-
-  if (!normAnswer || len(answer) > CONTENT_LIMITS.answerMax) return { ok: false, reason: 'answer_length' };
-  if (len(question) < CONTENT_LIMITS.questionMin || len(question) > CONTENT_LIMITS.questionMax) {
-    return { ok: false, reason: 'question_length' };
+  const civilianWord = cleanWord(c.civilianWord);
+  const spyWord = cleanWord(c.spyWord);
+  for (const w of [civilianWord, spyWord]) {
+    if (len(w) < CONTENT_LIMITS.wordMin || len(w) > CONTENT_LIMITS.wordMax) return { ok: false, reason: 'word_length' };
   }
-  if (len(hint) < CONTENT_LIMITS.hintMin || len(hint) > CONTENT_LIMITS.hintMax) return { ok: false, reason: 'hint_length' };
+  if (!HAN_ONLY.test(civilianWord) || !HAN_ONLY.test(spyWord)) return { ok: false, reason: 'not_traditional_chinese' };
+  if (hasSimplified(civilianWord) || hasSimplified(spyWord)) return { ok: false, reason: 'simplified_chinese' };
 
-  const alternatives: string[] = [];
-  const seen = new Set([normAnswer]);
-  for (const rawAlt of c.alternatives ?? []) {
-    const alt = sanitizeText(rawAlt, 64);
-    const n = normalizeAnswer(alt);
-    if (!n || seen.has(n) || len(alt) > CONTENT_LIMITS.alternativeMax) continue;
-    seen.add(n);
-    alternatives.push(alt);
-    if (alternatives.length >= CONTENT_LIMITS.alternativesMax) break;
-  }
+  const a = normalizeAnswer(civilianWord);
+  const b = normalizeAnswer(spyWord);
+  if (a === b) return { ok: false, reason: 'same_word' };
+  // "冰" vs "芒果冰" would give the game away: one word must not contain the other.
+  if (a.includes(b) || b.includes(a)) return { ok: false, reason: 'word_contains_other' };
 
-  if (!HAN.test(answer) || !HAN.test(question) || !HAN.test(hint)) return { ok: false, reason: 'not_traditional_chinese' };
-  if ([answer, question, hint, ...alternatives].some(hasSimplified)) return { ok: false, reason: 'simplified_chinese' };
+  if (BLOCKLIST.some((w) => civilianWord.includes(w) || spyWord.includes(w))) return { ok: false, reason: 'inappropriate' };
+  if (ctx.recentWords && (ctx.recentWords.has(a) || ctx.recentWords.has(b))) return { ok: false, reason: 'recently_used' };
 
-  if (!question.endsWith('？')) return { ok: false, reason: 'not_a_question' };
-  if (CLOSED_QUESTION.test(question)) return { ok: false, reason: 'closed_question' };
-  question = question.replace(/\s+？$/, '？');
-
-  // Never expose the secret to impostors: they see the question and the hint.
-  if (leaksAnswer(question, answer, alternatives)) return { ok: false, reason: 'question_leaks_answer' };
-  if (leaksAnswer(hint, answer, alternatives)) return { ok: false, reason: 'hint_leaks_answer' };
-
-  const all = [answer, question, hint, ...alternatives].join(' ');
-  if (BLOCKLIST.some((w) => all.includes(w))) return { ok: false, reason: 'inappropriate' };
-
-  if (ctx.recentAnswers && [...seen].some((n) => ctx.recentAnswers!.has(n))) return { ok: false, reason: 'recently_used' };
-  if (ctx.recentQuestions?.some((q) => questionSimilarity(q, question) >= QUESTION_SIMILARITY_LIMIT)) {
-    return { ok: false, reason: 'repetitive_question' };
-  }
-
-  return { ok: true, content: { answer, alternatives, category: c.category, question, hint } };
+  return { ok: true, content: { category: c.category, civilianWord, spyWord } };
 }
 
-/** Every normalized form that counts as "this answer" (answer + alternatives). */
-export function answerKeys(c: Pick<RoundContent, 'answer' | 'alternatives'>): string[] {
-  return [c.answer, ...c.alternatives].map(normalizeAnswer).filter(Boolean);
+/** Normalized forms of both words in a pair. */
+export function wordKeys(c: Pick<RoundContent, 'civilianWord' | 'spyWord'>): string[] {
+  return [c.civilianWord, c.spyWord].map(normalizeAnswer).filter(Boolean);
 }

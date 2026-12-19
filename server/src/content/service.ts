@@ -4,7 +4,7 @@ import { log } from '../log';
 import { planCategories, shuffle } from './categories';
 import { allFallbackCandidates, fallbackCandidates } from './fallback';
 import type { ContentCandidate, ContentGenerator, GenerationRequest, RoundContent } from './types';
-import { answerKeys, validateContent, type ValidationFailure } from './validate';
+import { validateContent, wordKeys, type ValidationFailure } from './validate';
 
 export interface ContentServiceOptions {
   /** AI generator; null/undefined = fallback database only. */
@@ -13,7 +13,7 @@ export interface ContentServiceOptions {
   waitMs?: number;
   /** Hard timeout for one AI request. */
   requestTimeoutMs?: number;
-  /** How many recently used answers are remembered server-wide. */
+  /** How many recently used word pairs are remembered server-wide. */
   recentLimit?: number;
   random?: () => number;
   now?: () => number;
@@ -33,8 +33,6 @@ export interface ContentStats {
   rejected: Partial<Record<ValidationFailure, number>>;
 }
 
-/** Answers kept per room for the questions-structure check. */
-const RECENT_QUESTIONS_CHECKED = 8;
 /** First AI batch is small so round 1 can start quickly; the rest of the game is generated in parallel. */
 const FIRST_BATCH = 2;
 const MAX_BATCH = 10;
@@ -42,9 +40,9 @@ const SPARE_ITEMS = 2;
 
 /**
  * Server-wide content source for AI-generated rounds.
- * - Generates content in batches per game (never per player), before rounds begin.
- * - Validates every item on the server; rejects leaks, repeats and malformed items.
- * - Remembers recently used answers server-wide so rooms keep getting fresh content.
+ * - Generates word pairs in batches per room (never per player), before games begin.
+ * - Validates every pair on the server; rejects malformed, unsafe and repeated pairs.
+ * - Remembers recently used words server-wide so rooms keep getting fresh pairs.
  * - Falls back to the built-in database when the AI is not configured, slow or failing.
  */
 export class ContentService {
@@ -54,7 +52,7 @@ export class ContentService {
   private readonly recentLimit: number;
   readonly random: () => number;
   readonly now: () => number;
-  private recent: { answer: string; keys: string[] }[] = [];
+  private recent: { words: string[]; keys: string[] }[] = [];
   private recentKeys = new Map<string, number>();
   private consecutiveFailures = 0;
   private pausedUntil = 0;
@@ -81,12 +79,12 @@ export class ContentService {
     return new ContentDeck(this, opts);
   }
 
-  /** Load answers used before a restart (e.g. from the database), oldest first. */
-  seedRecent(answers: string[]) {
-    for (const a of answers) this.remember({ answer: a, alternatives: [] });
+  /** Load words used before a restart (e.g. from the database), oldest first. */
+  seedRecent(words: string[]) {
+    for (const w of words) this.rememberWords([w]);
   }
 
-  /** Normalized keys of recently used answers. */
+  /** Normalized keys of recently used words. */
   isRecent(key: string): boolean {
     return this.recentKeys.has(key);
   }
@@ -95,13 +93,17 @@ export class ContentService {
     return new Set(this.recentKeys.keys());
   }
 
-  recentAnswers(limit: number): string[] {
-    return this.recent.slice(-limit).map((r) => r.answer);
+  recentWords(limit: number): string[] {
+    return this.recent.slice(-limit).flatMap((r) => r.words);
   }
 
-  remember(c: Pick<RoundContent, 'answer' | 'alternatives'>) {
-    const keys = answerKeys(c);
-    this.recent.push({ answer: c.answer, keys });
+  remember(c: Pick<RoundContent, 'civilianWord' | 'spyWord'>) {
+    this.rememberWords([c.civilianWord, c.spyWord]);
+  }
+
+  private rememberWords(words: string[]) {
+    const keys = wordKeys({ civilianWord: words[0] ?? '', spyWord: words[1] ?? '' });
+    this.recent.push({ words, keys });
     for (const k of keys) this.recentKeys.set(k, (this.recentKeys.get(k) ?? 0) + 1);
     while (this.recent.length > this.recentLimit) {
       const old = this.recent.shift()!;
@@ -153,8 +155,8 @@ export class ContentService {
 }
 
 /**
- * Content for one game. Created at game start; each round calls next().
- * Answers never repeat within a deck, and questions avoid recently used structures.
+ * Word pairs for one room's games. Created when play starts; each game calls next().
+ * Words never repeat within a deck.
  */
 export class ContentDeck {
   private readonly plan: ContentCategory[];
@@ -163,7 +165,6 @@ export class ContentDeck {
   private queue: RoundContent[] = [];
   private readonly inflight = new Set<Promise<void>>();
   private readonly usedKeys = new Set<string>();
-  private readonly questions: string[] = [];
   private aiFailures = 0;
   private requested = 0;
   private closed = false;
@@ -183,7 +184,7 @@ export class ContentDeck {
     }
   }
 
-  /** Content for the next round: AI content when ready, otherwise the fallback database. */
+  /** Word pair for the next game: AI content when ready, otherwise the fallback database. */
   async next(): Promise<RoundContent> {
     const want = this.plan[this.index % this.plan.length];
     this.index++;
@@ -224,8 +225,7 @@ export class ContentDeck {
     const slots = Array.from({ length: count }, (_, i) => this.plan[(start + i) % this.plan.length]);
     const req: GenerationRequest = {
       slots,
-      avoidAnswers: [...new Set([...this.svc.recentAnswers(150), ...this.queue.map((q) => q.answer)])],
-      avoidQuestions: this.questions.slice(-10),
+      avoidWords: [...new Set([...this.svc.recentWords(150), ...this.queue.flatMap((q) => [q.civilianWord, q.spyWord])])],
     };
     const p: Promise<void> = this.svc
       .generate(req, this.abort.signal)
@@ -240,10 +240,7 @@ export class ContentDeck {
   private ingest(candidates: ContentCandidate[], source: ContentSource) {
     if (this.closed) return;
     for (const c of candidates) {
-      const res = validateContent(c, {
-        recentAnswers: this.blockedKeys(),
-        recentQuestions: this.questions.slice(-RECENT_QUESTIONS_CHECKED),
-      });
+      const res = validateContent(c, { recentWords: this.blockedKeys() });
       if (!res.ok) {
         this.svc.rejected(res.reason);
         continue;
@@ -254,9 +251,8 @@ export class ContentDeck {
     }
   }
 
-  private accept(c: Pick<RoundContent, 'answer' | 'alternatives' | 'question'>) {
-    for (const k of answerKeys(c)) this.usedKeys.add(k);
-    this.questions.push(c.question);
+  private accept(c: Pick<RoundContent, 'civilianWord' | 'spyWord'>) {
+    for (const k of wordKeys(c)) this.usedKeys.add(k);
   }
 
   private blockedKeys(): Set<string> {
@@ -267,7 +263,7 @@ export class ContentDeck {
 
   /** Prefer the planned category, otherwise any queued item. Re-checks server-wide recency (other rooms). */
   private take(want: ContentCategory): RoundContent | undefined {
-    this.queue = this.queue.filter((q) => !answerKeys(q).some((k) => this.svc.isRecent(k)));
+    this.queue = this.queue.filter((q) => !wordKeys(q).some((k) => this.svc.isRecent(k)));
     const i = this.queue.findIndex((q) => q.category === want);
     const idx = i >= 0 ? i : this.queue.length ? 0 : -1;
     if (idx < 0) return undefined;
@@ -288,9 +284,8 @@ export class ContentDeck {
     const others = shuffle(allFallbackCandidates().filter((c) => c.category !== want), rand);
     const pool = [...preferred, ...others];
     const attempts: Parameters<typeof validateContent>[1][] = [
-      { recentAnswers: this.blockedKeys(), recentQuestions: this.questions.slice(-RECENT_QUESTIONS_CHECKED) },
-      { recentAnswers: this.blockedKeys() },
-      { recentAnswers: this.usedKeys }, // server-wide memory exhausted: only avoid repeats within this game
+      { recentWords: this.blockedKeys() },
+      { recentWords: this.usedKeys }, // server-wide memory exhausted: only avoid repeats within this room's games
       {},
     ];
     for (const ctx of attempts) {

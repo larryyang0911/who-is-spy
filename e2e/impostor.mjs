@@ -1,4 +1,5 @@
-// End-to-end browser test for AI impostor mode: iPhone + iPad + desktop play two rounds through the real UI.
+// End-to-end browser test for 誰是臥底: iPhone + iPad + Android + desktop play two full games through the real UI
+// (hidden roles, players voted out over several turns, civilians win one game and the spy wins the other).
 //
 //   npm run build && npm start          (in one terminal; works with or without ANTHROPIC_API_KEY)
 //   npm run test:e2e:impostor           (in another)
@@ -57,106 +58,144 @@ async function noOverflow(c, where) {
   check(`${c.name}: no horizontal overflow (${where})`, !scroll);
 }
 
-const roleOf = async (c) => (await c.page.getByTestId('role-card').getAttribute('data-role')) ?? '';
+const wordOf = async (c) => (await c.page.getByTestId('my-word').textContent()).trim();
+
+async function describe(c, text) {
+  await c.page.getByLabel('你的描述').fill(text);
+  await c.page.getByRole('button', { name: '送出' }).click();
+  // The last description moves everyone straight to voting.
+  await c.page.locator('[data-testid="my-answer"], [data-testid="vote-panel"]').first().waitFor();
+}
+
+async function vote(voter, target, names) {
+  await voter.page.getByTestId('vote-option').filter({ hasText: names.get(target) }).click();
+  // The last vote ends the turn at once.
+  await voter.page
+    .locator('[data-testid="vote-option"][aria-pressed="true"], [data-testid="eliminated-card"], [data-testid="impostor-results"]')
+    .first()
+    .waitFor();
+}
 
 try {
   const iphone = await client('iPhone', devices['iPhone 14']);
   const ipad = await client('iPad', devices['iPad (gen 7)']);
+  const android = await client('Android', devices['Pixel 7']);
   const desktop = await client('Desktop', { viewport: { width: 1366, height: 860 } });
-  const all = [iphone, ipad, desktop];
-  const names = new Map([[iphone, '小明'], [ipad, '小華'], [desktop, '阿美']]);
+  const all = [iphone, ipad, android, desktop];
+  const names = new Map([[iphone, '小明'], [ipad, '小華'], [android, '阿凱'], [desktop, '阿美']]);
 
-  // Host creates an impostor-mode room on the iPhone.
+  // Host creates a room on the iPhone.
   await iphone.page.goto(BASE + '/');
   check('home page is the 誰是臥底 game', (await iphone.page.title()) === '誰是臥底' && (await iphone.page.getByRole('heading', { level: 1 }).textContent()).includes('誰是臥底'));
   await iphone.page.getByRole('button', { name: '建立房間' }).first().click();
   check('no game-mode switch on the create screen', (await iphone.page.getByRole('radio', { name: '經典出題' }).count()) === 0);
   await iphone.page.locator('#player-name').fill('小明');
-  await iphone.page.getByRole('button', { name: /食物飲料/ }).click();
-  await iphone.page.getByRole('button', { name: /動物/ }).click();
-  await iphone.page.getByRole('button', { name: /航空/ }).click();
   await shot(iphone, 'impostor-01-iphone-create');
   await iphone.page.getByRole('button', { name: '建立房間' }).last().click();
   await iphone.page.waitForURL(/\/room\/[A-Z]{4}$/);
   const code = (await iphone.page.getByTestId('room-code').textContent()).trim();
-  check('room created in impostor mode', /^[A-Z]{4}$/.test(code));
+  check('room created', /^[A-Z]{4}$/.test(code));
 
-  for (const [c, name] of [[ipad, '小華'], [desktop, '阿美']]) {
+  for (const c of [ipad, android, desktop]) {
     await c.page.goto(`${BASE}/join/${code}`);
-    await c.page.locator('#player-name').fill(name);
+    await c.page.locator('#player-name').fill(names.get(c));
     await c.page.getByRole('button', { name: '加入房間' }).click();
     await c.page.waitForURL(new RegExp(`/room/${code}$`));
     await c.page.getByRole('button', { name: '我準備好了' }).click();
   }
   await iphone.page.getByText('臥底 1 位').first().waitFor();
   await shot(iphone, 'impostor-02-iphone-lobby');
-  const start = iphone.page.getByRole('button', { name: '開始遊戲' });
   await iphone.page.waitForFunction(() =>
     [...document.querySelectorAll('button')].some((x) => x.textContent?.includes('開始遊戲') && !x.disabled),
   );
-  await start.click();
+  await iphone.page.getByRole('button', { name: '開始遊戲' }).click();
 
-  for (let round = 0; round < 2; round++) {
-    for (const c of all) await c.page.getByTestId('role-card').waitFor();
-    const roles = await Promise.all(all.map(roleOf));
-    check(`round ${round + 1}: exactly one impostor`, roles.filter((r) => r === 'impostor').length === 1, roles.join(','));
-    const impostor = all[roles.indexOf('impostor')];
-    const crew = all.filter((c) => c !== impostor);
-    const secret = (await crew[0].page.getByTestId('crew-secret').textContent()).trim();
-    const crewSecrets = await Promise.all(crew.map(async (c) => (await c.page.getByTestId('crew-secret').textContent()).trim()));
-    check(`round ${round + 1}: crew share the secret`, crewSecrets.every((s) => s === secret), secret);
-    const impText = await impostor.page.locator('body').innerText();
-    check(`round ${round + 1}: impostor screen does not show the secret`, !impText.includes(secret));
-    const hint = (await impostor.page.getByTestId('impostor-hint').textContent()).trim();
-    check(`round ${round + 1}: impostor sees a category hint`, hint.length > 0, hint);
-    const question = (await iphone.page.getByTestId('public-question').innerText()).trim();
-    check(`round ${round + 1}: public question shown`, question.includes('？'), question.replace(/\s+/g, ' '));
+  for (let game = 1; game <= 2; game++) {
+    const g = `game ${game}`;
+    for (const c of all) await c.page.getByTestId('my-word').waitFor();
+    const words = await Promise.all(all.map(wordOf));
+    const counts = new Map();
+    for (const w of words) counts.set(w, (counts.get(w) ?? 0) + 1);
+    check(`${g}: two similar words dealt (3 + 1)`, counts.size === 2 && [...counts.values()].sort().join() === '1,3', words.join(' / '));
+    const spy = all[words.findIndex((w) => counts.get(w) === 1)];
+    const civilians = all.filter((c) => c !== spy);
+    const spyWord = await wordOf(spy);
+    const civilianWord = await wordOf(civilians[0]);
+    const spyText = await spy.page.locator('body').innerText();
+    check(`${g}: spy is not told the civilian word`, !spyText.includes(civilianWord));
+    check(`${g}: nobody is told they are the spy`, !/你是臥底/.test(spyText) && (await spy.page.getByTestId('word-card').getAttribute('data-state')) === 'alive');
+    check(`${g}: turn label shows turn 1`, (await iphone.page.getByTestId('turn-label').textContent()).includes('第 1 輪'));
 
-    if (round === 0) {
-      await shot(iphone, `impostor-03-iphone-${await roleOf(iphone)}`);
-      await shot(ipad, `impostor-04-ipad-${await roleOf(ipad)}`);
-      await shot(desktop, `impostor-05-desktop-${await roleOf(desktop)}`);
-      for (const c of all) await noOverflow(c, 'answering');
+    if (game === 1) {
+      await shot(iphone, 'impostor-03-iphone-word');
+      await shot(ipad, 'impostor-04-ipad-word');
+      await shot(android, 'impostor-05-android-word');
+      await shot(desktop, 'impostor-06-desktop-word');
+      for (const c of all) await noOverflow(c, 'describing');
+      // Saying your own word is refused.
+      await civilians[0].page.getByLabel('你的描述').fill(`就是${civilianWord}`);
+      await civilians[0].page.getByRole('button', { name: '送出' }).click();
+      await civilians[0].page.getByText('描述不能直接說出你的詞語').first().waitFor();
+      check(`${g}: own word in a description is refused`, true);
     }
 
-    // Everyone answers.
-    for (const c of all) {
-      await c.page.getByLabel('你的回答').fill(c === impostor ? '還不錯吧' : '要看心情');
-      await c.page.getByRole('button', { name: '送出' }).click();
-    }
+    // Turn 1: everyone describes; a civilian is voted out.
+    for (const c of all) await describe(c, c === spy ? '嗯嗯，大家都知道' : '嗯嗯，很常見');
     for (const c of all) await c.page.getByTestId('vote-panel').waitFor();
-    check(`round ${round + 1}: voting shows every answer`, (await iphone.page.getByTestId('vote-option').count()) === 3);
-    if (round === 0) await shot(iphone, 'impostor-06-iphone-voting');
+    check(`${g}: voting lists all 4 descriptions`, (await iphone.page.getByTestId('vote-option').count()) === 4);
+    if (game === 1) await shot(iphone, 'impostor-07-iphone-voting');
+    const [out1, ...others] = civilians;
+    for (const c of [spy, ...others]) await vote(c, out1, names);
+    await vote(out1, game === 1 ? spy : others[0], names);
 
-    // Round 1: crew catch the impostor. Round 2: crew split their votes, so the impostor escapes.
-    for (const c of crew) {
-      const target = round === 0 ? impostor : crew.find((o) => o !== c);
-      await c.page.getByTestId('vote-option').filter({ hasText: names.get(target) }).click();
-    }
-    await impostor.page.getByTestId('vote-option').filter({ hasText: names.get(crew[0]) }).click();
+    for (const c of all) await c.page.getByTestId('eliminated-card').waitFor();
+    const elimText = await iphone.page.getByTestId('eliminated-card').innerText();
+    check(`${g}: eliminated card names the player but not the role`, elimText.includes(names.get(out1)) || (iphone === out1 && elimText.includes('你被投出局')), elimText.split('\n')[0]);
+    check(`${g}: words still secret after turn 1`, !(await spy.page.locator('body').innerText()).includes(civilianWord));
+    if (game === 1) await shot(desktop, 'impostor-08-desktop-eliminated');
 
-    if (round === 0) {
-      await impostor.page.getByTestId('last-chance').waitFor();
-      await shot(impostor, 'impostor-07-last-chance');
-      await impostor.page.getByLabel('猜秘密答案').fill('完全猜不到');
-      await impostor.page.getByRole('button', { name: '猜', exact: true }).click();
+    // Turn 2: the eliminated player can no longer write or vote.
+    for (const c of [spy, ...others]) await c.page.getByLabel('你的描述').waitFor({ timeout: 15_000 });
+    check(`${g}: turn 2 starts`, (await iphone.page.getByTestId('turn-label').textContent()).includes('第 2 輪'));
+    check(`${g}: eliminated player has no description box`, (await out1.page.getByLabel('你的描述').count()) === 0);
+    check(`${g}: eliminated player's card is marked out`, (await out1.page.getByTestId('word-card').getAttribute('data-state')) === 'out');
+    if (game === 1) await shot(out1, 'impostor-09-eliminated-player');
+    for (const c of [spy, ...others]) await describe(c, '嗯嗯，第二輪');
+    for (const c of all) await c.page.getByTestId('vote-panel').waitFor();
+    check(`${g}: only living players are listed`, (await iphone.page.getByTestId('vote-option').count()) === 3);
+    check(`${g}: eliminated player cannot vote`, await out1.page.getByTestId('vote-option').first().isDisabled());
+
+    if (game === 1) {
+      // Civilians vote the spy out.
+      for (const c of others) await vote(c, spy, names);
+      await vote(spy, others[0], names);
+    } else {
+      // Another civilian goes out: 1 spy vs 1 civilian, the spy wins.
+      await vote(spy, others[0], names);
+      await vote(others[0], spy, names);
+      await vote(others[1], others[0], names);
     }
+
     for (const c of all) await c.page.getByTestId('impostor-results').waitFor();
-    const revealed = (await iphone.page.getByTestId('revealed-answer').textContent()).trim();
-    check(`round ${round + 1}: secret revealed to everyone`, revealed === secret);
-    const results = await iphone.page.getByTestId('impostor-results').innerText();
-    check(`round ${round + 1}: outcome`, round === 0 ? results.includes('抓到臥底') : results.includes('臥底'), results.split('\n')[0]);
-    if (round === 0) {
-      await shot(iphone, 'impostor-08-iphone-results');
-      await shot(desktop, 'impostor-09-desktop-results');
-      await iphone.page.getByRole('button', { name: '立即開始下一回合' }).click();
-      const next = await Promise.race([
-        iphone.page.getByTestId('impostor-preparing').waitFor().then(() => 'preparing'),
-        iphone.page.getByTestId('role-card').waitFor().then(() => 'role'),
-      ]);
-      check('next round starts', !!next, next);
+    const winner = await iphone.page.getByTestId('impostor-results').getAttribute('data-winner');
+    check(`${g}: winner`, winner === (game === 1 ? 'civilians' : 'spies'), winner);
+    check(`${g}: both words revealed`, (await iphone.page.getByTestId('revealed-civilian').textContent()).trim() === civilianWord && (await iphone.page.getByTestId('revealed-spy').textContent()).trim() === spyWord);
+    check(`${g}: every role revealed`, (await iphone.page.getByTestId('result-player').count()) === 4);
+    if (game === 1) {
+      await shot(iphone, 'impostor-10-iphone-results');
+      await shot(desktop, 'impostor-11-desktop-results');
+      await noOverflow(iphone, 'results');
+      await iphone.page.getByRole('button', { name: '立即開始下一局' }).click();
+    } else {
+      await shot(iphone, 'impostor-12-iphone-spy-wins');
+      await iphone.page.getByRole('button', { name: '查看最終排名' }).click();
     }
   }
+
+  for (const c of all) await c.page.getByTestId('final-leaderboard').waitFor();
+  check('final leaderboard shown to everyone', true);
+  await shot(iphone, 'impostor-13-iphone-final');
+  await shot(desktop, 'impostor-14-desktop-final');
 } catch (err) {
   check('impostor e2e run', false, (err && err.message) || String(err));
 } finally {

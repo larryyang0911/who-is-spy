@@ -84,7 +84,7 @@ export default function FinalLeaderboard() {
                   <tr className="border-b border-white/[0.06]">
                     <th className="px-4 py-3 font-medium">名次</th>
                     <th className="px-2 py-3 font-medium">玩家</th>
-                    <th className="px-2 py-3 text-right font-medium">{impostorMode ? '抓中' : '猜中'}</th>
+                    <th className="px-2 py-3 text-right font-medium">{impostorMode ? '投中臥底' : '猜中'}</th>
                     <th className="px-2 py-3 text-right font-medium">{impostorMode ? '當臥底' : '出題'}</th>
                     <th className="px-4 py-3 text-right font-medium">分數</th>
                   </tr>
@@ -110,13 +110,13 @@ export default function FinalLeaderboard() {
           </section>
 
           <section>
-            <SectionTitle>每回合答案</SectionTitle>
+            <SectionTitle>{impostorMode ? '每一局的詞語' : '每回合答案'}</SectionTitle>
             <ol className="space-y-2">
               {room.history.map((h) => (
                 <li key={h.index} className="surface flex items-center gap-3 p-3">
                   <span className="tabular flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/[0.05] text-[13px] font-semibold text-soft-muted">{h.index + 1}</span>
                   <div className="min-w-0 flex-1">
-                    <div className="truncate font-semibold text-soft">{h.answer ?? '（未出題）'}</div>
+                    <div className="truncate font-semibold text-soft">{h.impostor ? `${h.impostor.civilianWord} vs ${h.impostor.spyWord}` : h.answer ?? '（未出題）'}</div>
                     <div className="truncate text-[12px] text-soft-dim">
                       {h.impostor
                         ? `${h.impostor.categoryLabel} · 臥底：${h.impostor.impostors.map((i) => i.name).join('、')}`
@@ -124,7 +124,7 @@ export default function FinalLeaderboard() {
                     </div>
                   </div>
                   <span className="shrink-0 text-[13px] text-soft-muted">
-                    {h.impostor ? (h.impostor.caught ? '臥底被抓' : '臥底逃脫') : `${h.correct.length} 人猜中`}
+                    {h.impostor ? (h.impostor.winner === 'civilians' ? '平民獲勝' : h.impostor.winner === 'spies' ? '臥底獲勝' : '提前結束') : `${h.correct.length} 人猜中`}
                   </span>
                 </li>
               ))}

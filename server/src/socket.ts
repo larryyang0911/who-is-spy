@@ -120,7 +120,6 @@ export class SocketLayer {
     this.on(ctx, 'guess:submit', (p) => this.inRoom(ctx, (room, me) => room.submitGuess(me, p.text)));
     this.on(ctx, 'impostor:answer', (p) => this.inRoom(ctx, (room, me) => room.submitImpostorAnswer(me, p.text)));
     this.on(ctx, 'impostor:vote', (p) => this.inRoom(ctx, (room, me) => room.castVote(me, p.targetId)));
-    this.on(ctx, 'impostor:guess', (p) => this.inRoom(ctx, (room, me) => room.submitLastChance(me, p.text)));
     this.on(ctx, 'round:next', () => this.inRoom(ctx, (room, me) => room.nextRound(me)));
     this.on(ctx, 'game:restart', () => this.inRoom(ctx, (room, me) => room.restart(me)));
 

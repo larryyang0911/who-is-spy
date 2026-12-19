@@ -118,7 +118,7 @@ export default function Lobby() {
               {settingsSummary(room.settings).map((t) => (
                 <Badge key={t}>{t}</Badge>
               ))}
-              <Badge tone="accent">共 {room.settings.gameMode === 'impostor' ? room.settings.impostorRounds : room.players.length * room.settings.roundsPerPlayer} 回合</Badge>
+              <Badge tone="accent">共 {room.settings.gameMode === 'impostor' ? room.settings.impostorRounds : room.players.length * room.settings.roundsPerPlayer} {room.settings.gameMode === 'impostor' ? '局' : '回合'}</Badge>
             </div>
           </section>
         </div>

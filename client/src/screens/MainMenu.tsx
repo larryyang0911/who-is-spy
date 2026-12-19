@@ -4,7 +4,7 @@ import { Avatar } from '../components/Avatar';
 import { Icon, type IconName } from '../components/Icon';
 import { Button, Sheet } from '../components/ui';
 import { useStore } from '../store';
-import { IMPOSTOR_MIN_PLAYERS, IMPOSTOR_SCORING, LAST_CHANCE_SECONDS, MAX_PLAYERS } from '@shared/constants';
+import { IMPOSTOR_MIN_PLAYERS, IMPOSTOR_SCORING, MAX_PLAYERS } from '@shared/constants';
 
 export default function MainMenu() {
   const navigate = useNavigate();
@@ -40,9 +40,9 @@ export default function MainMenu() {
               <span className="bg-gradient-to-r from-[#fb7185] via-accent-400 to-accent-300 bg-clip-text text-transparent">臥底</span>
             </h1>
             <p className="mx-auto mt-4 max-w-sm text-[16px] leading-relaxed text-soft-muted lg:mx-0">
-              AI 每回合出一個新題目，只有臥底不知道答案。
+              每個人拿到一個詞，臥底的詞跟大家很像但不一樣。
               <br className="hidden sm:block" />
-              聽大家怎麼回答，把混在你們之中的臥底找出來！
+              輪流描述、投票淘汰，把混在你們之中的臥底找出來！
             </p>
           </section>
 
@@ -84,12 +84,12 @@ export default function MainMenu() {
       <Sheet open={rules} onClose={() => setRules(false)} title="玩法說明">
         <ol className="space-y-4 pb-4 text-[15px] leading-relaxed text-soft-muted">
           <Rule n={1} title="建立或加入房間">房主建立房間並分享 4 碼房間代碼，{IMPOSTOR_MIN_PLAYERS}–{MAX_PLAYERS} 位玩家加入並按下「準備」。</Rule>
-          <Rule n={2} title="看你的身分">每回合 AI 出一個秘密答案。平民看得到答案；臥底只看得到類別提示（例如「冰品」），不知道答案是什麼。</Rule>
-          <Rule n={3} title="回答公開問題">所有人回答同一個問題（例如「你覺得什麼季節最適合吃它？」）。平民要讓夥伴認出你，但別說得太白讓臥底猜到；臥底要想辦法混進去。</Rule>
-          <Rule n={4} title="投票抓臥底">大家的回答公開後，投票選出你覺得是臥底的人。票數相同就沒有人被抓。</Rule>
-          <Rule n={5} title="臥底的最後機會">被抓到的臥底還有 {LAST_CHANCE_SECONDS} 秒可以猜答案，猜中就能反敗為勝。</Rule>
+          <Rule n={2} title="拿到你的詞">每一局 AI 出一組很相近的詞，例如「芒果冰」和「雪花冰」。平民拿到一樣的詞，臥底拿到另一個。沒有人知道自己是不是臥底！</Rule>
+          <Rule n={3} title="描述你的詞">每一輪大家用一句話描述自己的詞，但不能直接說出來。說得太白會幫到臥底，說得太含糊會被當成臥底。</Rule>
+          <Rule n={4} title="投票淘汰">看完大家的描述後投票，票數最多的人出局（平票就沒有人出局）。出局的人不能再描述或投票，而且身分要等整局結束才公布。</Rule>
+          <Rule n={5} title="分出勝負">臥底全部出局，平民獲勝；臥底人數和平民一樣多時，臥底獲勝。</Rule>
           <Rule n={6} title="計分">
-            投中臥底的平民 +{IMPOSTOR_SCORING.correctVote}，沒被抓到的臥底 +{IMPOSTOR_SCORING.impostorEscape}，被抓但猜中答案的臥底 +{IMPOSTOR_SCORING.impostorSteal}。所有回合結束後，分數最高者獲勝！
+            每淘汰一位平民，每位臥底 +{IMPOSTOR_SCORING.civilianOut}；臥底獲勝再 +{IMPOSTOR_SCORING.spiesWin}。平民獲勝每位平民 +{IMPOSTOR_SCORING.civiliansWin}，平民每投中臥底一票 +{IMPOSTOR_SCORING.correctVote}。分數在每局結束時才一起加上，不會洩漏身分。所有局結束後，分數最高者獲勝！
           </Rule>
         </ol>
       </Sheet>

@@ -3,7 +3,8 @@
 
 export type QuestionMode = 'yesno' | 'open' | 'both';
 /** classic: players take turns setting a secret answer.
- *  impostor: the server (AI) generates a secret answer each round; hidden impostors only get a category hint. */
+ *  impostor (誰是臥底): civilians get one word, hidden spies a very similar word; players describe
+ *  their word each turn and vote someone out until one side wins. */
 export type GameMode = 'classic' | 'impostor';
 export type ContentCategory =
   | 'everyday'
@@ -34,16 +35,17 @@ export interface RoomSettings {
   maxGuesses: number; // per player per round, 0 = unlimited
   gameMode: GameMode;
   // ---- impostor mode ----
-  impostorCount: number; // 1–2 (capped so impostors are always a minority)
-  impostorRounds: number; // total rounds in impostor mode
-  answerSeconds: number; // time to answer the public question
-  voteSeconds: number; // time to vote for the impostor
+  impostorCount: number; // spies per game, 1–2 (capped so spies are always a minority)
+  impostorRounds: number; // number of games (局), each with a new word pair
+  answerSeconds: number; // time to describe your word, per turn
+  voteSeconds: number; // time to vote, per turn
   categories: ContentCategory[]; // empty = all categories
 }
 
 export type RoomStatus = 'lobby' | 'playing' | 'finished';
-/** classic: setting → asking → reveal. impostor: preparing → answering → voting → (last_chance) → reveal. */
-export type RoundPhase = 'setting' | 'asking' | 'preparing' | 'answering' | 'voting' | 'last_chance' | 'reveal';
+/** classic: setting → asking → reveal.
+ *  impostor: preparing → (answering → voting → eliminated)×turns → reveal. One round = one game (局). */
+export type RoundPhase = 'setting' | 'asking' | 'preparing' | 'answering' | 'voting' | 'eliminated' | 'reveal';
 export type PlayerRole = 'setter' | 'guesser' | null;
 export type YesNo = 'yes' | 'no' | 'unsure';
 export type QuestionKind = 'yesno' | 'open';
@@ -89,8 +91,8 @@ export type RoundEndReason =
   | 'setter_left'
   | 'setter_timeout'
   | 'not_enough_players'
-  | 'voted' // impostor mode: votes resolved
-  | 'impostor_left'; // impostor mode: an impostor left mid-round
+  | 'civilians_win' // 誰是臥底: every spy is out
+  | 'spies_win'; // 誰是臥底: spies are no longer outnumbered (or the turn limit was reached)
 
 export interface RoundSummary {
   index: number;
@@ -109,44 +111,56 @@ export interface RoundSummary {
 
 export type ContentSource = 'ai' | 'fallback';
 
+export interface ImpostorTurnRecord {
+  turn: number; // 1-based
+  descriptions: { playerId: string; text: string | null }[];
+  votes: { voterId: string; targetId: string }[];
+  /** Voted out this turn (null on a tie or no votes). Their role is not revealed until the game ends. */
+  eliminatedId: string | null;
+}
+
 export interface ImpostorSummary {
-  question: string;
   category: ContentCategory;
   categoryLabel: string;
-  hint: string;
+  civilianWord: string;
+  spyWord: string;
   source: ContentSource;
+  winner: 'civilians' | 'spies' | null; // null when the game was cut short
   impostors: { playerId: string; name: string }[];
-  answers: { playerId: string; name: string; text: string | null }[];
-  votes: { voterId: string; targetId: string }[];
-  accusedId: string | null; // most-voted player (null on a tie / no votes)
-  caught: boolean; // accused player was an impostor
-  lastChance: { playerId: string; guess: string | null; correct: boolean } | null;
+  players: { playerId: string; name: string; word: string; spy: boolean; eliminatedTurn: number | null }[];
+  turns: ImpostorTurnRecord[];
   points: { playerId: string; points: number; reason: ImpostorScoreReason }[];
 }
 
-export type ImpostorScoreReason = 'correct_vote' | 'impostor_escape' | 'impostor_steal';
+export type ImpostorScoreReason = 'correct_vote' | 'civilian_out' | 'civilians_win' | 'spies_win';
 
-export type ImpostorRole = 'crew' | 'impostor' | 'spectator';
+/** player: holds a word this game. spectator: joined mid-game. Nobody is told whether they are a spy. */
+export type ImpostorRole = 'player' | 'spectator';
 
-/** Per-player view of an impostor-mode round. Secrets are filtered on the server. */
+/** Per-player view of a game of 誰是臥底. Secrets are filtered on the server. */
 export interface ImpostorRoundView {
   myRole: ImpostorRole | null; // null while preparing
-  question: string | null; // public question, everyone (null while preparing)
+  /** Your own word (never anyone else's, never whether it is the spy word). */
+  myWord: string | null;
+  /** Still in the game (not voted out). */
+  alive: boolean;
   categoryLabel: string | null;
-  /** Category hint: shown to impostors (and to crew, so they know what impostors know). */
-  hint: string | null;
-  /** Secret answer: crew only, never impostors or spectators. */
-  secret: string | null;
   source: ContentSource | null;
   impostorCount: number;
-  participants: string[]; // player ids taking part in this round
-  /** Answers: text is null until voting starts (except your own). */
-  answers: { playerId: string; submitted: boolean; text: string | null }[];
-  /** Who has voted (not for whom) until reveal. */
+  turn: number; // 1-based
+  maxTurns: number;
+  participants: string[];
+  aliveIds: string[];
+  eliminated: { playerId: string; turn: number }[];
+  /** Finished turns of this game. */
+  pastTurns: ImpostorTurnRecord[];
+  /** This turn's descriptions: text is null until voting starts (except your own). */
+  descriptions: { playerId: string; submitted: boolean; text: string | null }[];
+  /** Who has voted (not for whom) until the turn ends. */
   voted: string[];
   myVote: string | null;
-  /** During last_chance: the caught impostor who may guess the secret. */
-  lastChancePlayerId: string | null;
+  /** During 'eliminated': who was just voted out (null on a tie). */
+  lastEliminatedId: string | null;
 }
 
 export interface RoundView {
@@ -258,9 +272,6 @@ export interface ImpostorAnswerPayload {
 }
 export interface ImpostorVotePayload {
   targetId: string;
-}
-export interface ImpostorLastChancePayload {
-  text: string;
 }
 
 // ---------- server -> client notification payloads ----------

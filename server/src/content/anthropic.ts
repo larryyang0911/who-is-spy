@@ -11,31 +11,29 @@ export const DEFAULT_AI_MODEL = 'claude-opus-5-5';
 
 const ItemSchema = z.object({
   category: z.enum(CATEGORY_IDS as [ContentCategory, ...ContentCategory[]]),
-  answer: z.string(),
-  alternatives: z.array(z.string()),
-  question: z.string(),
-  hint: z.string(),
+  civilianWord: z.string(),
+  spyWord: z.string(),
 });
 const BatchSchema = z.object({ items: z.array(ItemSchema) });
 
-const SYSTEM_PROMPT = `You write content for "誰是臥底" (Who Is the Spy), a social deduction party game played in Traditional Chinese (Taiwan).
+const SYSTEM_PROMPT = `You write word pairs for "誰是臥底" (Who Is the Spy), a social deduction party game played in Traditional Chinese (Taiwan).
 
-How a round works:
-- Most players (the crew) see a SECRET ANSWER plus a PUBLIC QUESTION.
-- One or two hidden impostors see only the PUBLIC QUESTION and a CATEGORY HINT, never the secret answer.
-- Everyone writes a short answer (a word or short phrase) to the public question, then everyone votes on who the impostor is.
-- The crew want answers that prove they know the secret without making it obvious. The impostor bluffs from the hint.
+How the game works:
+- Most players (civilians) secretly receive one word; one or two spies receive a different but very similar word.
+- Nobody is told which word they hold or whether they are a spy.
+- Each turn, every player describes their own word in a short sentence without saying it, then everyone votes someone out.
+- The spy wins by blending in, so the two words must be close enough that vague descriptions fit both, yet different enough that careful descriptions eventually expose the spy.
 
-For each requested item, produce:
-- answer: the secret answer. A concrete, widely recognisable noun or concept that teenagers and adults in Taiwan all know. 1-${CONTENT_LIMITS.answerMax} characters. No real people's names, brands only if they are household words, nothing offensive, sexual, violent, political or religiously sensitive.
-- alternatives: 0-${CONTENT_LIMITS.alternativesMax} other names for the same thing that should also count as correct (synonyms, common Taiwanese nicknames, the English name if commonly used). Each at most ${CONTENT_LIMITS.alternativeMax} characters.
-- question: the public question, ${CONTENT_LIMITS.questionMin}-${CONTENT_LIMITS.questionMax} characters, ending with "？". It must be open-ended (never yes/no: no 嗎、是不是、會不會、有沒有), answerable with a word or short phrase by anyone who knows the secret, and specific enough that crew answers relate to the secret. Refer to the secret as 它/那裡/他/這個 instead of naming it. It must not contain the answer, any alternative, or any two consecutive characters of the answer.
-- hint: the impostor's category hint, ${CONTENT_LIMITS.hintMin}-${CONTENT_LIMITS.hintMax} characters, broad enough that many answers fit (e.g. 夜市美食, 交通工具, 情緒感受). It must not contain the answer, any alternative, or any two consecutive characters of the answer.
+For each requested pair, produce:
+- civilianWord and spyWord: two concrete, widely recognisable nouns or concepts from the same category that teenagers and adults in Taiwan all know, e.g. 芒果冰／雪花冰、捷運／輕軌、醫生／護理師、老虎／獅子、愛情／友情.
+- Each word is ${CONTENT_LIMITS.wordMin}-${CONTENT_LIMITS.wordMax} Chinese characters, with no Latin letters, digits, spaces or punctuation.
+- The words must be different, and neither may contain the other (not 冰／芒果冰).
+- Similar but not synonyms: they share many traits (shape, use, place, taste…) but differ in at least one clear way.
+- No real people's names, brands only if they are household words, nothing offensive, sexual, violent, political or religiously sensitive.
 
 Variety rules:
-- Every answer in the batch must be different, and none may appear in the "avoid" list.
-- Vary question structure: mix 時間 (什麼時候), 地點 (在哪裡), 人物 (和誰), 感受 (什麼感覺), 用途 (拿來做什麼), 描述 (用一個詞形容), 習慣, 想像情境 (如果…). Do not start two questions the same way, and do not reuse the shapes of the recent questions listed.
-- Mix easy and medium difficulty; include some surprising but fair picks.
+- Every word in the batch must be different, and none may appear in the "avoid" list.
+- Mix easy and medium difficulty; include some surprising but fair pairs.
 
 Write everything in Traditional Chinese as used in Taiwan (台灣正體中文, Taiwanese vocabulary such as 捷運、機車、便利商店). Never use Simplified Chinese characters.`;
 
@@ -43,16 +41,12 @@ function userPrompt(req: GenerationRequest): string {
   const slots = req.slots
     .map((c, i) => `${i + 1}. ${c} (${categoryLabel(c)}): ${CATEGORY_GUIDE[c]}`)
     .join('\n');
-  const avoid = req.avoidAnswers.length ? req.avoidAnswers.join('、') : '（無）';
-  const recentQ = req.avoidQuestions.length ? req.avoidQuestions.map((q) => `- ${q}`).join('\n') : '（無）';
-  return `Generate exactly ${req.slots.length} items, one per line below, in this order, each with the given category id:
+  const avoid = req.avoidWords.length ? req.avoidWords.join('、') : '（無）';
+  return `Generate exactly ${req.slots.length} word pairs, one per line below, in this order, each with the given category id:
 ${slots}
 
-Avoid these recently used answers (and their synonyms):
-${avoid}
-
-Recent public questions (use different structures):
-${recentQ}`;
+Avoid these recently used words (and their synonyms):
+${avoid}`;
 }
 
 export interface AnthropicGeneratorOptions {
@@ -64,7 +58,7 @@ export interface AnthropicGeneratorOptions {
 }
 
 /**
- * Generates round content with Claude, using structured outputs so the reply is always
+ * Generates word pairs with Claude, using structured outputs so the reply is always
  * well-formed JSON. Runs server-side only: the API key never reaches the browser.
  */
 export class AnthropicGenerator implements ContentGenerator {

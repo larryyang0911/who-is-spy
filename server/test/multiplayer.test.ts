@@ -304,20 +304,25 @@ describe('rate limiting', () => {
 });
 
 describe('impostor mode over sockets (AI content)', () => {
-  it('plays a round with AI content; impostors never receive the secret before the reveal', async () => {
+  it('plays a game with AI word pairs; nobody learns the other word or any role before the end', async () => {
     await app.close();
     let calls = 0;
+    const PAIRS = [
+      ['熱氣球', '飛行傘'],
+      ['旋轉木馬', '摩天輪'],
+      ['電子鍋', '微波爐'],
+      ['降落傘', '滑翔翼'],
+      ['霓虹燈', '路燈'],
+      ['彈珠台', '夾娃娃機'],
+    ];
     const generator: ContentGenerator = {
       name: 'fake-ai',
       async generate(req) {
         calls++;
-        return req.slots.map((category, i) => ({
-          category,
-          answer: ['熱氣球', '旋轉木馬', '電子鍋', '降落傘', '霓虹燈', '彈珠台'][(calls * 3 + i) % 6],
-          alternatives: [],
-          question: ['它最常出現在哪個地方？', '你會和誰一起分享它？', '它讓你聯想到哪一種顏色？'][i % 3],
-          hint: '神秘物品',
-        }));
+        return req.slots.map((category, i) => {
+          const [civilianWord, spyWord] = PAIRS[(calls * 3 + i) % PAIRS.length];
+          return { category, civilianWord, spyWord };
+        });
       },
     };
     ({ app, url } = await startServer({ content: new ContentService({ generator }) }));
@@ -327,31 +332,50 @@ describe('impostor mode over sockets (AI content)', () => {
     await waitFor(() => all.every((c) => c.view?.round?.phase === 'answering'), 3000, 'answering');
     const views = all.map((c) => c.view!.round!.impostor!);
     expect(views[0].source).toBe('ai');
-    const secret = views.find((v) => v.myRole === 'crew')!.secret!;
-    const impostors = all.filter((c) => c.view!.round!.impostor!.myRole === 'impostor');
-    const crew = all.filter((c) => c.view!.round!.impostor!.myRole === 'crew');
-    expect(impostors).toHaveLength(1);
-    expect(crew.every((c) => c.view!.round!.impostor!.secret === secret)).toBe(true);
-    expect(calls).toBeLessThanOrEqual(2); // batched per game, not per player
+    expect(views.every((v) => v.myRole === 'player')).toBe(true);
+    expect(calls).toBeLessThanOrEqual(2); // batched per room, not per player
+    // The spy is the one holding the odd word out; the client itself is never told.
+    const words = views.map((v) => v.myWord!);
+    const spy = all.find((c) => words.filter((w) => w === c.view!.round!.impostor!.myWord).length === 1)!;
+    const civilians = all.filter((c) => c !== spy);
+    const spyWord = spy.view!.round!.impostor!.myWord!;
+    const civilianWord = civilians[0].view!.round!.impostor!.myWord!;
+    expect(civilians.every((c) => c.view!.round!.impostor!.myWord === civilianWord)).toBe(true);
 
-    for (const c of crew) await c.ok('impostor:answer', { text: '看心情' });
-    await impostors[0].ok('impostor:answer', { text: '很常見' });
+    const leak = await civilians[0].emit('impostor:answer', { text: `就是${civilianWord}` });
+    expect(leak).toMatchObject({ ok: false, error: { code: 'ANSWER_TOO_CLOSE' } });
+    for (const c of all) await c.ok('impostor:answer', { text: '嗯嗯嗯，很常見' });
     await waitFor(() => all.every((c) => c.view?.round?.phase === 'voting'), 2000, 'voting');
-    // Up to here the impostor's whole socket traffic is free of the secret.
-    expect(impostors[0].allTraffic()).not.toContain(secret);
 
-    for (const c of crew) await c.ok('impostor:vote', { targetId: impostors[0].id });
-    const bad = await impostors[0].emit('impostor:vote', { targetId: impostors[0].id });
-    expect(bad).toMatchObject({ ok: false, error: { code: 'CANNOT_VOTE_SELF' } });
-    await impostors[0].ok('impostor:vote', { targetId: crew[0].id });
-    await waitFor(() => impostors[0].view?.round?.phase === 'last_chance', 2000, 'last chance');
-    expect(impostors[0].allTraffic()).not.toContain(secret);
-    const r = await impostors[0].ok<GuessResult>('impostor:guess', { text: '猜不到' });
-    expect(r.correct).toBe(false);
+    // Turn 1: a civilian is voted out. The game goes on and nothing is revealed.
+    const [out, ...rest] = civilians;
+    for (const c of [spy, ...rest]) await c.ok('impostor:vote', { targetId: out.id });
+    const self = await out.emit('impostor:vote', { targetId: out.id });
+    expect(self).toMatchObject({ ok: false, error: { code: 'CANNOT_VOTE_SELF' } });
+    await out.ok('impostor:vote', { targetId: spy.id });
+    await waitFor(() => all.every((c) => c.view?.round?.phase === 'eliminated'), 2000, 'eliminated');
+    expect(spy.allTraffic()).not.toContain(civilianWord);
+    for (const c of civilians) expect(c.allTraffic()).not.toContain(spyWord);
+    expect(all.every((c) => c.view!.players.every((p) => p.score === 0))).toBe(true);
+    await waitFor(() => all.every((c) => c.view?.round?.phase === 'answering'), 9000, 'turn 2');
+    const gone = await out.emit('impostor:answer', { text: '嗯嗯嗯' });
+    expect(gone).toMatchObject({ ok: false, error: { code: 'NOT_ALIVE' } });
+
+    // Turn 2: the spy is voted out; civilians win and everything is revealed.
+    for (const c of [spy, ...rest]) await c.ok('impostor:answer', { text: '嗯嗯嗯，還好' });
+    await waitFor(() => all.every((c) => c.view?.round?.phase === 'voting'), 2000, 'voting 2');
+    for (const c of rest) await c.ok('impostor:vote', { targetId: spy.id });
+    await spy.ok('impostor:vote', { targetId: rest[0].id });
     await waitFor(() => all.every((c) => c.view?.round?.phase === 'reveal'), 2000, 'reveal');
-    expect(impostors[0].view!.round!.summary!.answer).toBe(secret);
-    for (const c of crew) expect(c.view!.players.find((p) => p.id === c.id)!.score).toBe(3);
-  });
+    const summary = spy.view!.round!.summary!;
+    expect(summary.endReason).toBe('civilians_win');
+    expect(summary.impostor!.civilianWord).toBe(civilianWord);
+    expect(summary.impostor!.spyWord).toBe(spyWord);
+    const scoreOf = (c: (typeof all)[number]) => c.view!.players.find((p) => p.id === c.id)!.score;
+    expect(scoreOf(out)).toBe(1 + 3); // voted for the spy in turn 1, civilians won
+    for (const c of rest) expect(scoreOf(c)).toBe(1 + 3);
+    expect(scoreOf(spy)).toBe(2); // one civilian went out
+  }, 20_000);
 
   it('rejects impostor actions in classic mode and invalid settings', async () => {
     const { host, all } = await makeRoom(url, 2);

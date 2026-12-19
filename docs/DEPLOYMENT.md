@@ -94,7 +94,7 @@ Gameplay works without a database. With one, every room, game, round, question, 
 | `SERVE_CLIENT` | `true` | Serve `client/dist` from the server |
 | `RATE_LIMIT` | `true` | Per-connection and per-IP limits |
 | `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` / `silent` |
-| `ANTHROPIC_API_KEY` | *(empty)* | Enables AI-generated rounds in impostor mode. **Server only.** Without it, impostor mode uses the built-in question database. |
+| `ANTHROPIC_API_KEY` | *(empty)* | Enables AI-generated word pairs. **Server only.** Without it, the game uses the built-in database of 112 word pairs. |
 | `AI_MODEL` | `claude-opus-5-5` | Claude model for content generation |
 | `AI_CONTENT` | `true` | `false` disables AI generation even with a key |
 | `AI_WAIT_MS` / `AI_TIMEOUT_MS` | `15000` / `30000` | How long a round waits for AI content / how long one request may take. See [AI_CONTENT.md](AI_CONTENT.md). |
