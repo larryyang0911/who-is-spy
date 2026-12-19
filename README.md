@@ -2,6 +2,15 @@
 
 **AI 出題的多人派對遊戲**：每回合 AI 出一個新題目，只有臥底不知道答案。聽大家怎麼回答，把臥底找出來！iPhone、iPad、電腦瀏覽器都能加入同一個房間，免安裝、免註冊。
 
+> ## 🎮 給同學玩的連結
+>
+> ### 👉 <https://who-is-spy-cw3r.onrender.com>
+>
+> - 用 Safari 或 Chrome 直接打開就能玩，**不用下載、不用註冊**。
+> - 一個人按「建立房間」→ 把 4 碼房間代碼傳給大家 → 大家按「準備」→ 房主按「開始遊戲」。
+> - 一間房 3–8 人。
+> - 很久沒人玩時，第一次打開要等 30–60 秒（免費伺服器在叫醒中），等一下就好。
+
 A real-time multiplayer social deduction game for 3–8 players, in Traditional Chinese (Taiwan). Each round the server generates a fresh secret answer with Claude (or picks one from a built-in question bank), and the impostors only see a category hint.
 
 ## 怎麼玩
