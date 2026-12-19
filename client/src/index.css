@@ -1,0 +1,99 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --app-height: 100vh;
+  --vv-top: 0px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+}
+@supports (height: 100dvh) {
+  :root { --app-height: 100dvh; }
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: #0b1020;
+  color: #e9eaf3;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+#root {
+  position: fixed;
+  left: 0;
+  top: var(--vv-top);
+  width: 100%;
+  height: var(--app-height);
+  overflow: hidden;
+  background:
+    radial-gradient(1200px 600px at 85% -10%, rgba(124, 58, 237, 0.16), transparent 60%),
+    radial-gradient(900px 500px at -10% 110%, rgba(59, 72, 140, 0.22), transparent 60%),
+    linear-gradient(180deg, #0b1020 0%, #0a0e1c 100%);
+}
+
+/* iOS zooms into inputs below 16px — keep form controls at 16px+ */
+input,
+textarea,
+select,
+button {
+  font: inherit;
+  font-size: max(16px, 1em);
+}
+
+button {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.reduced-motion *,
+.reduced-motion *::before,
+.reduced-motion *::after {
+  animation-duration: 1ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 1ms !important;
+}
+
+@layer components {
+  .surface {
+    @apply rounded-2xl border border-white/[0.07] bg-white/[0.035] shadow-card backdrop-blur-xl;
+  }
+  .surface-strong {
+    @apply rounded-2xl border border-white/[0.09] bg-ink-800/80 shadow-card backdrop-blur-xl;
+  }
+  .field {
+    @apply w-full rounded-xl border border-white/10 bg-ink-950/60 px-4 py-3 text-[16px] text-soft placeholder:text-soft-dim
+      outline-none transition focus:border-accent-400/60 focus:bg-ink-950/80 focus:ring-2 focus:ring-accent-500/25;
+  }
+  .label {
+    @apply mb-2 block text-[13px] font-medium tracking-wide text-soft-muted;
+  }
+  .scroll-area {
+    @apply overflow-y-auto overscroll-contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+  }
+  .pt-safe { padding-top: max(var(--safe-top), 0px); }
+  .pb-safe { padding-bottom: max(var(--safe-bottom), 0px); }
+  .pb-safe-2 { padding-bottom: max(var(--safe-bottom), 0.75rem); }
+  .px-safe {
+    padding-left: max(var(--safe-left), 1rem);
+    padding-right: max(var(--safe-right), 1rem);
+  }
+  .tabular { font-variant-numeric: tabular-nums; }
+}
+
+.scroll-area::-webkit-scrollbar { width: 6px; }
+.scroll-area::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 3px; }

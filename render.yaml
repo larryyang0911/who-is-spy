@@ -1,0 +1,24 @@
+# Render Blueprint — deploys the game server (which also serves the web client).
+# Render dashboard → New → Blueprint → select this repository.
+services:
+  - type: web
+    name: who-is-spy
+    runtime: node
+    plan: free               # free plan sleeps after ~15 min idle (first visit then takes ~1 min); upgrade to "starter" for always-on
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: TRUST_PROXY
+        value: "true"
+      - key: CLIENT_ORIGIN    # set to your Vercel URL if the client is hosted separately
+        sync: false
+      - key: DATABASE_URL     # Supabase connection string (optional)
+        sync: false
+      - key: DATABASE_SSL
+        value: "true"
+      - key: ANTHROPIC_API_KEY  # optional: AI-generated rounds (without it, the built-in question bank is used)
+        sync: false
